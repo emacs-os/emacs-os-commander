@@ -37,6 +37,8 @@ The emacs-os commander is a comint buffer, like `M-x shell`, whose other end is 
 
 Leave out the `initial-buffer-choice` line if you would rather open it with `M-x emacs-os-commander`.
 
+To show or hide it with one key from anywhere, bind `emacs-os-commander-toggle`, for example with `:bind ("<f12>" . emacs-os-commander-toggle)`. It shows the commander, hides it again when it is the selected window, and selects it when it is already in another window.
+
 ## Setup
 
 The orchestrator runs in this package's own directory: its `CLAUDE.md` tells the session how to answer you. The banner shows that directory (`orchestrator  ...`); with Elpaca it is `~/.emacs.d/elpaca/sources/emacs-os-commander`.

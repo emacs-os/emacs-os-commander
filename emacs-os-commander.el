@@ -822,5 +822,16 @@ Suits `initial-buffer-choice'."
   (interactive)
   (pop-to-buffer-same-window (emacs-os-commander-buffer)))
 
+;;;###autoload
+(defun emacs-os-commander-toggle ()
+  "Show the emacs-os commander, or hide it if it is already selected.
+If the commander is in another window, select that window."
+  (interactive)
+  (let* ((buffer (get-buffer emacs-os-commander-buffer-name))
+         (window (and buffer (get-buffer-window buffer))))
+    (cond ((eq window (selected-window)) (quit-window))
+          (window (select-window window))
+          (t (emacs-os-commander)))))
+
 (provide 'emacs-os-commander)
 ;;; emacs-os-commander.el ends here
