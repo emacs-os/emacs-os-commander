@@ -830,6 +830,59 @@ Interactively, pick it with completion from the levels its model has."
     (emacs-os-commander--change 'effort effort
                                 #'emacs-os-commander--report-message)))
 
+;;;; Compacting the context
+
+;; Buffer-local where the commander talks to one conversation by id;
+;; unbound or nil means the orchestrator of `emacs-os-commander-directory'.
+(defvar emacs-os-commander--thread)
+
+(defun emacs-os-commander--compact-body ()
+  "Return the body that names the orchestrator to compact.
+That is its conversation, when `emacs-os-commander--thread' names one
+in this buffer, else the orchestrator's directory, as an interrupt
+names it."
+  (let ((thread (and (boundp 'emacs-os-commander--thread)
+                     emacs-os-commander--thread)))
+    (if thread
+        `((thread . ,thread))
+      `((repo . ,(expand-file-name emacs-os-commander-directory))))))
+
+(defun emacs-os-commander--compact-text (status json)
+  "Return the line for a compaction answered with STATUS and JSON."
+  (cond
+   ((eql status 200)
+    (cond ((not (alist-get 'compacted json)) "Nothing to compact.")
+          ((equal (alist-get 'applies json) "next_turn")
+           "Compacted from the next turn.")
+          (t "Compacted.")))
+   ((emacs-os-commander--old-workbench-p status json)
+    "This Workbench cannot compact yet")
+   (t (emacs-os-commander--error-text status json))))
+
+(defun emacs-os-commander--compact (report)
+  "Ask the chat to compact the orchestrator's context, then call REPORT.
+REPORT is called in the commander buffer with a line and non-nil when
+it failed."
+  (let ((buffer (current-buffer)))
+    (condition-case err
+        (emacs-os-commander--request
+         "POST" "/api/v1/compact" (emacs-os-commander--compact-body)
+         (lambda (status json)
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (funcall report (emacs-os-commander--compact-text status json)
+                        (not (eql status 200)))))))
+      (error (funcall report (error-message-string err) t)))))
+
+;;;###autoload
+(defun emacs-os-commander-compact ()
+  "Compact the orchestrator's context, so a long conversation goes on.
+Workbench's chat compacts it now, or from its next turn while one
+runs; the answer is shown in the echo area."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--compact #'emacs-os-commander--report-message)))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -842,6 +895,8 @@ Interactively, pick it with completion from the levels its model has."
      "set the orchestrator's model from its next turn; alone, pick one" "[NAME]")
     ("/effort" emacs-os-commander--cmd-effort
      "set its effort (low ... max); alone, pick a level" "[LEVEL]")
+    ("/compact" emacs-os-commander--cmd-compact
+     "compact the orchestrator's context")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
@@ -911,6 +966,14 @@ ARGS, when present, is how `/help' shows the arguments.")
 (defun emacs-os-commander--cmd-effort (&optional arg)
   "Set the orchestrator's effort to ARG, or pick one when ARG is nil."
   (emacs-os-commander--prompt-change 'effort arg))
+
+(defun emacs-os-commander--cmd-compact (&optional arg)
+  "Compact the orchestrator's context; report in the buffer.
+ARG must be nil: the chat takes no instructions for a compaction."
+  (if arg
+      (emacs-os-commander--report-note
+       "/compact takes no instructions: send it alone" t)
+    (emacs-os-commander--compact #'emacs-os-commander--report-note)))
 
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
