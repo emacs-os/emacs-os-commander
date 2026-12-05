@@ -36,7 +36,9 @@
 ;;
 ;; Lines starting with "/" are the commander's own: /help lists
 ;; them.  `emacs-os-commander-start-orchestrator' (or /start) launches the
-;; orchestrator session in tmux when none is running.
+;; orchestrator session in tmux when none is running.  With a delegate
+;; token, its questions and permission prompts are noted in the buffer
+;; and /answer answers them.
 ;;
 ;; Loading this file changes nothing; `emacs-os-commander' opens the buffer,
 ;; and `emacs-os-commander-buffer' suits `initial-buffer-choice'.
@@ -423,6 +425,7 @@ orchestrator: a way in when the chat is not enough."
                              ""))
                    'face 'emacs-os-commander-accent)
      "")
+   (emacs-os-commander--asks-header)
    (let ((attach (emacs-os-commander--attach-command)))
      (concat (propertize " " 'display
                          `(space :align-to (- right ,(1+ (string-width attach)))))
@@ -533,7 +536,9 @@ orchestrator: a way in when the chat is not enough."
       (while (string-match "\n\n" data)
         (let ((event (substring data 0 (match-beginning 0))))
           (setq data (substring data (match-end 0)))
-          (emacs-os-commander--stream-event buffer event)))
+          (funcall (or (process-get proc 'emacs-os-commander-on-event)
+                       #'emacs-os-commander--stream-event)
+                   buffer event)))
       (with-current-buffer buffer
         (setq emacs-os-commander--stream-delay 1)))
     (process-put proc 'emacs-os-commander-data data)))
@@ -657,9 +662,8 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
               (emacs-os-commander--print-reply reply started))
             (let ((last (alist-get 'id (car (last replies))))
                   (answered (or answered replies)))
-              (when (and (alist-get 'waiting_on_user json) (not replies))
-                (emacs-os-commander--note
-                 "  (waiting on you: a question in the orchestrator's terminal)"))
+              (emacs-os-commander--waiting-on-user
+               (alist-get 'waiting_on_user json) replies)
               (cond
                ((alist-get 'done json)
                 (emacs-os-commander--finish buffer generation))
@@ -830,6 +834,411 @@ Interactively, pick it with completion from the levels its model has."
     (emacs-os-commander--change 'effort effort
                                 #'emacs-os-commander--report-message)))
 
+;;;; Questions and permission prompts
+
+;; With a delegate token the commander answers, as you, the questions
+;; and permission prompts of this directory's conversation.  Workbench's
+;; state lists them as `asks' (only while its Web app row, Answer
+;; prompts here, is on) and POST /api/v1/ask answers one.  An agent
+;; token never sees them, so a second event stream, under the delegate
+;; token, keeps the list current: each new prompt is noted once in the
+;; buffer, never in an unasked minibuffer, and /answer answers it.
+
+(defvar-local emacs-os-commander--asks nil
+  "Open prompts of this directory's conversation, as Workbench lists them.")
+
+(defvar-local emacs-os-commander--asks-seen nil
+  "Ids of the open prompts already noted in the buffer.")
+
+(defvar-local emacs-os-commander--asks-stream nil
+  "Network process of the delegate token's event stream, or nil.")
+
+(defvar-local emacs-os-commander--asks-stream-delay 1
+  "Seconds before the delegate token's stream connects again.")
+
+(defvar-local emacs-os-commander--waiting-noted-flag nil
+  "Non-nil means the note that the orchestrator waits on you is shown.")
+
+(defconst emacs-os-commander--ask-width 100
+  "Longest summary of a prompt, in columns, in notes and the minibuffer.")
+
+(defun emacs-os-commander--same-directory-p (a b)
+  "Return t if A and B name the same directory, symlinks resolved."
+  (and (stringp a) (stringp b)
+       (string-equal (directory-file-name (file-truename (expand-file-name a)))
+                     (directory-file-name (file-truename (expand-file-name b))))))
+
+(defun emacs-os-commander--ask-here-p (ask threads)
+  "Return t if ASK is a prompt of this directory's conversation.
+THREADS is the state's `threads', which names each conversation's
+project while two or more can take a message.  Otherwise only ASK's
+`where', the project's name without its directory, tells."
+  (let* ((thread (alist-get 'thread ask))
+         (row (and thread
+                   (seq-find (lambda (th) (equal (alist-get 'thread th) thread))
+                             threads))))
+    (if row
+        (emacs-os-commander--same-directory-p (alist-get 'repo row)
+                                              emacs-os-commander-directory)
+      (equal (alist-get 'where ask)
+             (file-name-nondirectory
+              (directory-file-name
+               (expand-file-name emacs-os-commander-directory)))))))
+
+(defun emacs-os-commander--asks-of (state)
+  "Return the open prompts of this directory in STATE, or `off'.
+STATE is Workbench's state, or a patch of it from the stream; either
+carries `asks' only while answering prompts outside the terminal is on."
+  (if (not (assq 'asks state))
+      'off
+    (let ((threads (alist-get 'threads state)))
+      (seq-filter (lambda (ask)
+                    (and (equal (alist-get 'state ask) "open")
+                         (emacs-os-commander--ask-here-p ask threads)))
+                  (alist-get 'asks state)))))
+
+(defun emacs-os-commander--question-p (ask)
+  "Return t if ASK is a question rather than a permission prompt."
+  (equal (alist-get 'ask ask) "question"))
+
+(defun emacs-os-commander--ask-lines (ask)
+  "Return the lines that describe ASK: its tool and text, or its questions."
+  (if (emacs-os-commander--question-p ask)
+      (or (mapcar (lambda (q)
+                    (string-join (delq nil (mapcar (lambda (key)
+                                                     (let ((s (alist-get key q)))
+                                                       (and s (not (string-empty-p s)) s)))
+                                                   '(header question)))
+                                 ": "))
+                  (alist-get 'questions ask))
+          (split-string (or (alist-get 'text ask) "") "\n"))
+    (let ((lines (split-string (string-trim (or (alist-get 'text ask) "")) "\n")))
+      (cons (string-join (delq nil (list (alist-get 'tool ask) (car lines))) " ")
+            (cdr lines)))))
+
+(defun emacs-os-commander--ask-summary (ask)
+  "Return a one-line summary of ASK, such as \"Permission: Bash ls\"."
+  (truncate-string-to-width
+   (concat (if (emacs-os-commander--question-p ask) "Question: " "Permission: ")
+           (car (emacs-os-commander--ask-lines ask)))
+   emacs-os-commander--ask-width nil nil "…"))
+
+(defun emacs-os-commander--ask-note (ask)
+  "Return the note that announces ASK in the buffer.
+It shows the whole text: allowing a prompt allows what it says."
+  (let ((closes (alist-get 'closes ask)))
+    (concat (emacs-os-commander--ask-summary ask)
+            (if (and (alist-get 'headless ask) (numberp closes))
+                (format-time-string " (closes %H:%M)" (seconds-to-time closes))
+              "")
+            " -- /answer"
+            (mapconcat (lambda (line) (concat "\n    " line))
+                       (cdr (emacs-os-commander--ask-lines ask))
+                       ""))))
+
+(defun emacs-os-commander--async-note (text &optional face)
+  "Print TEXT as a note in FACE, which may come while the prompt is up.
+An idle commander's prompt ends the buffer; it moves below the note,
+and any input typed after it stays."
+  (let* ((proc (emacs-os-commander--process))
+         (mark (and proc (marker-position (process-mark proc))))
+         (start (and mark (- mark (length emacs-os-commander-prompt)))))
+    (when (and mark (= emacs-os-commander--pending 0) (>= start (point-min))
+               (equal (buffer-substring-no-properties start mark)
+                      emacs-os-commander-prompt))
+      (let ((inhibit-read-only t))
+        (delete-region start mark)))
+    (emacs-os-commander--note text face)))
+
+(defun emacs-os-commander--report-ask-note (text failed)
+  "Print TEXT in the commander buffer, as an error when FAILED.
+Like `emacs-os-commander--report-note', for a prompt already up."
+  (emacs-os-commander--async-note (concat "  " text)
+                                  (and failed 'emacs-os-commander-error)))
+
+(defun emacs-os-commander--asks-update (asks)
+  "Record ASKS, this directory's open prompts or `off'; note new ones."
+  (let ((asks (and (listp asks) asks)))
+    (setq emacs-os-commander--asks asks)
+    (dolist (ask asks)
+      (let ((id (alist-get 'id ask)))
+        (unless (member id emacs-os-commander--asks-seen)
+          (push id emacs-os-commander--asks-seen)
+          (emacs-os-commander--async-note (emacs-os-commander--ask-note ask)
+                                          'warning))))
+    ;; Answered, settled and gone prompts leave the list, and their ids.
+    (setq emacs-os-commander--asks-seen
+          (seq-filter (lambda (id)
+                        (seq-find (lambda (ask) (equal (alist-get 'id ask) id)) asks))
+                      emacs-os-commander--asks-seen))
+    (force-mode-line-update)))
+
+(defun emacs-os-commander--asks-header ()
+  "Return the header line's count of prompts waiting on you, or \"\"."
+  (if emacs-os-commander--asks
+      (propertize (format "   ? %d to answer: /answer" (length emacs-os-commander--asks))
+                  'face 'warning)
+    ""))
+
+;;;;; The delegate token's stream
+
+(defun emacs-os-commander--sse-json (event)
+  "Return the data of EVENT, a raw `state' or `patch' event, as JSON.
+Return nil for any other event."
+  (let (type data)
+    (dolist (line (split-string event "\n"))
+      (cond ((string-prefix-p "event:" line)
+             (setq type (string-trim (substring line 6))))
+            ((string-prefix-p "data:" line)
+             (setq data (concat (and data (concat data "\n"))
+                                (string-trim-left (substring line 5)))))))
+    (and (member type '("state" "patch")) data
+         (ignore-errors
+           (json-parse-string data :object-type 'alist :array-type 'list
+                              :null-object nil :false-object nil)))))
+
+(defun emacs-os-commander--asks-stream-event (buffer event)
+  "Apply EVENT, a raw event of the delegate token's stream, to BUFFER.
+A patch carries every field but the messages whole, `asks' too."
+  (let ((json (emacs-os-commander--sse-json event)))
+    (when (and json (buffer-live-p buffer))
+      (with-current-buffer buffer
+        (setq emacs-os-commander--asks-stream-delay 1)
+        (emacs-os-commander--asks-update (emacs-os-commander--asks-of json))))))
+
+(defun emacs-os-commander--asks-stream-sentinel (proc event)
+  "Send the request once PROC connects; reconnect when it ends.
+PROC is the delegate token's stream; EVENT is the process event string."
+  (let ((buffer (process-get proc 'emacs-os-commander-buffer)))
+    (cond
+     ((string-prefix-p "open" event)
+      (emacs-os-commander--stream-sentinel proc event))
+     ((and (not (process-live-p proc)) (buffer-live-p buffer))
+      (with-current-buffer buffer
+        (when (eq emacs-os-commander--asks-stream proc)
+          (setq emacs-os-commander--asks-stream nil)
+          (run-at-time emacs-os-commander--asks-stream-delay nil
+                       #'emacs-os-commander--asks-stream-open buffer)
+          (setq emacs-os-commander--asks-stream-delay
+                (min emacs-os-commander--stream-max-delay
+                     (* 2 emacs-os-commander--asks-stream-delay)))))))))
+
+(defun emacs-os-commander--asks-stream-open (buffer)
+  "Connect BUFFER's stream under the delegate token, if there is one.
+Workbench lists the prompts only to a token that speaks as you."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (unless (process-live-p emacs-os-commander--asks-stream)
+        (let* ((url (url-generic-parse-url emacs-os-commander-url))
+               (token (and (emacs-os-commander--user-token-p)
+                           (ignore-errors (emacs-os-commander--token t))))
+               (proc (and token
+                          (ignore-errors
+                            (make-network-process
+                             :name "emacs-os-commander-asks"
+                             :host (url-host url) :service (url-port url)
+                             :nowait t :noquery t :coding 'utf-8
+                             :filter #'emacs-os-commander--stream-filter
+                             :sentinel #'emacs-os-commander--asks-stream-sentinel)))))
+          (when proc
+            (process-put proc 'emacs-os-commander-buffer buffer)
+            (process-put proc 'emacs-os-commander-token token)
+            (process-put proc 'emacs-os-commander-on-event
+                         #'emacs-os-commander--asks-stream-event)
+            (setq emacs-os-commander--asks-stream proc)))))))
+
+(defun emacs-os-commander--asks-stream-close ()
+  "Close the current buffer's delegate token stream for good."
+  (let ((proc emacs-os-commander--asks-stream))
+    (setq emacs-os-commander--asks-stream nil)
+    (when (processp proc)
+      (delete-process proc))))
+
+;;;;; Answering
+
+(defun emacs-os-commander--delegate-error (status json)
+  "Return a line describing a failed delegate request with STATUS and JSON."
+  (let ((code (alist-get 'code json)))
+    (if (member code '("bad_token" "token_revoked"))
+        (format "The delegate token was refused (%s): wb server token add %s --as-user, then update ~/.authinfo"
+                code emacs-os-commander-user-token-login)
+      (emacs-os-commander--error-text status json))))
+
+(defun emacs-os-commander--fetch-asks ()
+  "Return the open prompts of this directory's conversation, read now.
+Signal a `user-error' when Workbench cannot list them."
+  (pcase-let ((`(,status . ,json)
+               (emacs-os-commander--request-now "/api/v1/state" t)))
+    (unless (eql status 200)
+      (user-error "%s" (emacs-os-commander--delegate-error status json)))
+    (let ((asks (emacs-os-commander--asks-of json)))
+      (when (eq asks 'off)
+        (emacs-os-commander--asks-update nil)
+        (user-error "This Workbench cannot answer prompts from here yet: it takes workbench 2.6.3 with Answer prompts here on (wb server answers on); or in its terminal: %s"
+                    (emacs-os-commander--attach-command)))
+      (emacs-os-commander--asks-update asks)
+      asks)))
+
+(defun emacs-os-commander--read-ask (asks)
+  "Return the prompt of ASKS to answer, picked when there are several."
+  (if (null (cdr asks))
+      (car asks)
+    (let* ((n 0)
+           (choices (mapcar (lambda (ask)
+                              (cons (format "%d. %s" (setq n (1+ n))
+                                            (emacs-os-commander--ask-summary ask))
+                                    ask))
+                            asks)))
+      (cdr (assoc (completing-read "Answer which prompt? " choices nil t)
+                  choices)))))
+
+(defun emacs-os-commander--read-permission (ask)
+  "Read the answer to permission ASK; return its `reply', once or reject.
+A prompt Workbench cut for length can only be rejected from here."
+  (let* ((cut (alist-get 'cut ask))
+         (choice (completing-read
+                  (format-prompt "%s -- %s" nil
+                                 (emacs-os-commander--ask-summary ask)
+                                 (if cut
+                                     "too long to allow from here"
+                                   "allow once or reject"))
+                  (if cut '("reject") '("allow once" "reject"))
+                  nil t)))
+    (pcase choice
+      ("allow once" "once")
+      ("reject" "reject")
+      (_ (user-error "No answer given")))))
+
+(defun emacs-os-commander--read-question (question)
+  "Read the answer to QUESTION, one of a prompt's; return a list of strings.
+The list holds the options picked, or text typed where QUESTION takes
+its own answer; several only where it takes several."
+  (let* ((options (alist-get 'options question))
+         (labels (mapcar (lambda (o) (alist-get 'label o)) options))
+         (strict (not (alist-get 'custom question)))
+         (title (string-join
+                 (delq nil (mapcar (lambda (key)
+                                     (let ((s (alist-get key question)))
+                                       (and s (not (string-empty-p s)) s)))
+                                   '(header question)))
+                 ": "))
+         (completion-extra-properties
+          (list :annotation-function
+                (lambda (label)
+                  (let ((d (alist-get 'description
+                                      (seq-find (lambda (o) (equal (alist-get 'label o) label))
+                                                options))))
+                    (if d (propertize (concat "  " d) 'face 'completions-annotations) ""))))))
+    (if (alist-get 'multiple question)
+        (completing-read-multiple
+         (format-prompt "%s (several, comma between)" nil title) labels nil strict)
+      (let ((value (completing-read (format-prompt "%s" nil title) labels nil strict)))
+        (when (string-empty-p value)
+          (user-error "No answer given"))
+        (list value)))))
+
+(defun emacs-os-commander--read-answer (ask)
+  "Read the answer to ASK; return (BODY . SAID).
+BODY is the request to POST /api/v1/ask; SAID tells what was answered."
+  (let ((id (alist-get 'id ask)))
+    (if (emacs-os-commander--question-p ask)
+        (let ((answers (mapcar #'emacs-os-commander--read-question
+                               (alist-get 'questions ask))))
+          (cons `((id . ,id) (answers . ,(vconcat (mapcar #'vconcat answers))))
+                (format "Answered %s"
+                        (mapconcat (lambda (a) (string-join a ", ")) answers "; "))))
+      (let ((reply (emacs-os-commander--read-permission ask)))
+        (cons `((id . ,id) (reply . ,reply))
+              (if (equal reply "once") "Allowed once" "Rejected"))))))
+
+(defun emacs-os-commander--answer-error (status json)
+  "Return a line describing a refused answer with STATUS and JSON."
+  (let ((how (alist-get 'how json))
+        (text (alist-get 'error json)))
+    (cond
+     ((emacs-os-commander--old-workbench-p status json)
+      "That prompt is gone, or this Workbench cannot answer prompts yet")
+     ;; Too late, too long to allow from here, already answered: the
+     ;; chat's own line says it best.
+     ((and (eql status 409) text)
+      (if (and how (not (member (alist-get 'code json) '("too_late" "too_long"))))
+          (format "%s (%s)" text how)
+        text))
+     (t (emacs-os-commander--delegate-error status json)))))
+
+(defun emacs-os-commander--post-answer (ask body said report)
+  "Send BODY, the answer to ASK, and call REPORT with how it went.
+SAID tells what was answered.  REPORT is called in the commander
+buffer with a line and non-nil when it failed."
+  (let ((buffer (current-buffer))
+        (summary (emacs-os-commander--ask-summary ask)))
+    (condition-case err
+        (emacs-os-commander--request
+         "POST" "/api/v1/ask" body
+         (lambda (status json)
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (if (not (eql status 200))
+                   (funcall report (emacs-os-commander--answer-error status json) t)
+                 (setq emacs-os-commander--asks
+                       (seq-remove (lambda (a) (equal (alist-get 'id a) (alist-get 'id ask)))
+                                   emacs-os-commander--asks))
+                 (force-mode-line-update)
+                 (funcall report (format "%s: %s" said summary) nil)))))
+         t)
+      (error (funcall report (error-message-string err) t)))))
+
+(defun emacs-os-commander--answer (report)
+  "Answer an open prompt of this directory's conversation as you.
+Read the prompts now, pick one when there are several, read the answer
+and send it.  REPORT is called in the commander buffer with a line and
+non-nil when it failed."
+  (condition-case err
+      (emacs-os-commander--token t)
+    (user-error
+     (user-error "%s; or answer in its terminal: %s"
+                 (error-message-string err) (emacs-os-commander--attach-command))))
+  (emacs-os-commander--asks-stream-open (current-buffer))
+  (let ((asks (emacs-os-commander--fetch-asks)))
+    (if (null asks)
+        (funcall report "Nothing waits on you here" nil)
+      (let* ((ask (emacs-os-commander--read-ask asks))
+             (answer (emacs-os-commander--read-answer ask)))
+        (emacs-os-commander--post-answer ask (car answer) (cdr answer) report)))))
+
+(defun emacs-os-commander--waiting-on-user (waiting replies)
+  "Say once that the orchestrator waits on you, while WAITING.
+REPLIES non-nil means replies came with it, which speak for themselves.
+With a delegate token the prompt's own note, or /answer, does."
+  (cond
+   ((not waiting)
+    (setq emacs-os-commander--waiting-noted-flag nil))
+   ((or replies emacs-os-commander--waiting-noted-flag))
+   (t
+    (setq emacs-os-commander--waiting-noted-flag t)
+    (cond
+     ((not (emacs-os-commander--user-token-p))
+      (emacs-os-commander--note
+       (format "  Waiting on you in the orchestrator's terminal: %s (with a delegate token, /answer answers here)"
+               (emacs-os-commander--attach-command))))
+     (emacs-os-commander--asks)          ; Already noted.
+     (t
+      (emacs-os-commander--asks-stream-open (current-buffer))
+      (emacs-os-commander--note
+       (format "  Waiting on you: /answer, or in its terminal: %s"
+               (emacs-os-commander--attach-command))))))))
+
+;;;###autoload
+(defun emacs-os-commander-answer ()
+  "Answer the orchestrator's question or permission prompt as you.
+Only this directory's conversation, and only with a delegate token
+\(see `emacs-os-commander-user-token-login'): Workbench keeps prompts
+from agent tokens.  A permission is allowed once or rejected; a
+question takes its options, or your own text where it allows it."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--answer #'emacs-os-commander--report-message)))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -842,6 +1251,8 @@ Interactively, pick it with completion from the levels its model has."
      "set the orchestrator's model from its next turn; alone, pick one" "[NAME]")
     ("/effort" emacs-os-commander--cmd-effort
      "set its effort (low ... max); alone, pick a level" "[LEVEL]")
+    ("/answer" emacs-os-commander--cmd-answer
+     "answer its question or permission prompt (needs a delegate token)")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
@@ -864,7 +1275,8 @@ ARGS, when present, is how `/help' shows the arguments.")
       (concat "  Anything else goes to the orchestrator.\n"
               "  \\<emacs-os-commander-mode-map>\\[emacs-os-commander-interrupt]"
               " interrupts it (Escape too, while it thinks);"
-              " M-p / M-n walk the history.\n"))
+              " M-p / M-n walk the history.\n"
+              "  \\[emacs-os-commander-answer] answers its prompts, as /answer does.\n"))
      'font-lock-face 'emacs-os-commander-dim))))
 
 (defun emacs-os-commander--cmd-status (&optional _arg)
@@ -911,6 +1323,13 @@ ARGS, when present, is how `/help' shows the arguments.")
 (defun emacs-os-commander--cmd-effort (&optional arg)
   "Set the orchestrator's effort to ARG, or pick one when ARG is nil."
   (emacs-os-commander--prompt-change 'effort arg))
+
+(defun emacs-os-commander--cmd-answer (&optional _arg)
+  "Answer the orchestrator's question or permission prompt; report here."
+  (condition-case err
+      (emacs-os-commander--answer #'emacs-os-commander--report-ask-note)
+    (quit (emacs-os-commander--report-ask-note "Cancelled" nil))
+    (error (emacs-os-commander--report-ask-note (error-message-string err) t))))
 
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
@@ -1044,6 +1463,7 @@ directory; with no turn running it does nothing."
 (defvar-keymap emacs-os-commander-mode-map
   :parent comint-mode-map
   "C-c C-c" #'emacs-os-commander-interrupt
+  "C-c C-a" #'emacs-os-commander-answer
   ;; Escape interrupts only while a reply is pending; otherwise it stays
   ;; the ESC prefix.  Graphical frames only: a terminal sends ESC itself.
   "<escape>" `(menu-item "" emacs-os-commander-interrupt
@@ -1054,7 +1474,8 @@ directory; with no turn running it does nothing."
   "Major mode of the emacs-os commander.
 Each line goes to the Workbench orchestrator; its replies are printed
 like a command's output.  \\[emacs-os-commander-interrupt] stops the orchestrator's
-turn, as does Escape while a reply is pending.
+turn, as does Escape while a reply is pending.  \\[emacs-os-commander-answer] answers
+its questions and permission prompts, with a delegate token.
 
 \\{emacs-os-commander-mode-map}"
   (setq-local comint-prompt-read-only t
@@ -1074,6 +1495,7 @@ turn, as does Escape while a reply is pending.
 (defun emacs-os-commander--on-kill ()
   "Save the history, stop the spinner and the stream when the buffer goes."
   (emacs-os-commander--stream-close)
+  (emacs-os-commander--asks-stream-close)
   (when emacs-os-commander--spinner-timer
     (cancel-timer emacs-os-commander--spinner-timer))
   (when emacs-os-commander-history-file
@@ -1088,7 +1510,8 @@ turn, as does Escape while a reply is pending.
       (emacs-os-commander--insert-banner)
       (set-marker (process-mark proc) (point))
       (emacs-os-commander--emit ""))
-    (emacs-os-commander--stream-open buffer)))
+    (emacs-os-commander--stream-open buffer)
+    (emacs-os-commander--asks-stream-open buffer)))
 
 ;;;###autoload
 (defun emacs-os-commander-buffer ()
