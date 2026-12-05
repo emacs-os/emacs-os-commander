@@ -73,11 +73,23 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
 | `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
 | `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
+| `/mode MODE` | Set its permission mode (`default`, `plan`, `acceptEdits`, `bypassPermissions`); `/mode` alone picks one. Needs a delegate token |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
 
 `/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's. `M-x emacs-os-commander-set-model` and `M-x emacs-os-commander-set-effort` do the same from anywhere. The header line shows the model and effort in force. With a Workbench from before this, they say so and change nothing.
+
+`/mode` sets the orchestrator's permission mode through Workbench's chat (`GET` and `POST /api/v1/mode`). Typed alone, it picks from the modes the orchestrator's driver has, the current one as the default. `bypassPermissions` (any mode whose name says "bypass") lets the orchestrator act without asking you, so the commander asks yes or no first. `M-x emacs-os-commander-set-mode` does the same from anywhere. The header line shows the mode when it is not `default`. The mode is yours to set, so Workbench keeps it from the commander's agent token: it needs a delegate token, which speaks as you. Make one and save it like the agent token, under the login `emacs-os-commander-as-user` (the option `emacs-os-commander-user-token-login`):
+
+```sh
+t=$(wb server token add emacs-os-commander-as-user --as-user | grep -o 'wbu-[A-Za-z0-9_-]*' | head -1) \
+  && [ -n "$t" ] \
+  && printf 'machine localhost port 8090 login emacs-os-commander-as-user password %s\n' "$t" >> ~/.authinfo \
+  && echo saved
+```
+
+Give it only to a client you trust as your own terminal: its words are your yes. Without it, `/mode` says how to make one. With a Workbench from before this, it says so and changes nothing.
 
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
 
@@ -89,6 +101,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 |----------|---------|-------------|
 | `emacs-os-commander-url` | `"http://localhost:8090"` | Workbench's chat API |
 | `emacs-os-commander-token-login` | `"emacs-os-commander"` | Login of the token's auth-source entry |
+| `emacs-os-commander-user-token-login` | `"emacs-os-commander-as-user"` | Login of the optional delegate token's entry (`/mode`) |
 | `emacs-os-commander-directory` | this package's directory | Where the orchestrator runs; the token is scoped to it |
 | `emacs-os-commander-orchestrator-command` | `("claude" "--model" "sonnet" "--effort" "medium" "/workbench")` | What `/start` runs |
 | `emacs-os-commander-tmux-session` | `"emacs-os-commander"` | The orchestrator's tmux session |
