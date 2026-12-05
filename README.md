@@ -73,6 +73,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
 | `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
 | `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
+| `/away` | Tell Workbench you are away from the computer: its questions and notices go to your phone |
+| `/back` | Tell Workbench you are back at the computer |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
@@ -80,6 +82,10 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 `/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's. `M-x emacs-os-commander-set-model` and `M-x emacs-os-commander-set-effort` do the same from anywhere. The header line shows the model and effort in force. With a Workbench from before this, they say so and change nothing.
 
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
+
+`/away` and `/back` tell Workbench where you are (`POST /api/v1/away` with `{"away": true}` or `{"away": false}`): while you are away, the orchestrator's questions and notices go to your phone; back, they stay at the computer. `M-x emacs-os-commander-away` and `M-x emacs-os-commander-back` do the same from anywhere, and the header line says `away` while you are. Only you may say where you are, so they need the optional delegate token (next paragraph); without it they say how to make one. Nothing else the commander does moves you: your lines go with the agent token, which never marks you away or back. Typing in the orchestrator's terminal brings you back too, which the header learns at the next `/away` or `/back`. A Workbench without the route says so and changes nothing (today's `POST /api/active` marks only another device's page away, never a client on this machine).
+
+The delegate token is a second line in `~/.authinfo` with the login `emacs-os-commander-as-user` (`emacs-os-commander-user-token-login`), made with `wb server token add emacs-os-commander-as-user --as-user`. It speaks as you, so the commander uses it only for what Workbench keeps from agent tokens.
 
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
@@ -89,6 +95,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 |----------|---------|-------------|
 | `emacs-os-commander-url` | `"http://localhost:8090"` | Workbench's chat API |
 | `emacs-os-commander-token-login` | `"emacs-os-commander"` | Login of the token's auth-source entry |
+| `emacs-os-commander-user-token-login` | `"emacs-os-commander-as-user"` | Login of the optional delegate token's entry (`/away`, `/back`) |
 | `emacs-os-commander-directory` | this package's directory | Where the orchestrator runs; the token is scoped to it |
 | `emacs-os-commander-orchestrator-command` | `("claude" "--model" "sonnet" "--effort" "medium" "/workbench")` | What `/start` runs |
 | `emacs-os-commander-tmux-session` | `"emacs-os-commander"` | The orchestrator's tmux session |

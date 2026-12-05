@@ -181,6 +181,10 @@ orchestrator how to answer the commander."
 (defvar-local emacs-os-commander--stream-delay 1
   "Seconds before the event stream connects again after it drops.")
 
+(defvar-local emacs-os-commander--away-flag nil
+  "Non-nil means Workbench last said you are away from the computer.
+Set from the answers to /away and /back; the header line shows it.")
+
 (defvar-local emacs-os-commander--generation 0
   "Counter bumped by `emacs-os-commander-cancel' to drop pending waits.")
 
@@ -414,6 +418,10 @@ orchestrator: a way in when the chat is not enough."
      ('idle (propertize "○ nobody listening" 'face 'warning))
      ('down (propertize "✕ chat down" 'face 'emacs-os-commander-error))
      (_ (propertize "… checking" 'face 'emacs-os-commander-dim)))
+   (if emacs-os-commander--away-flag
+       (propertize "   away" 'face 'warning
+                   'help-echo "Questions and notices go to your phone: /back")
+     "")
    (if (> emacs-os-commander--pending 0)
        (propertize (format "   %s thinking%s"
                            (nth emacs-os-commander--spinner-index
@@ -830,6 +838,82 @@ Interactively, pick it with completion from the levels its model has."
     (emacs-os-commander--change 'effort effort
                                 #'emacs-os-commander--report-message)))
 
+;;;; Away from the computer
+
+;; While you are away from the terminal, Workbench sends the
+;; orchestrator's questions and notices to your phone.  Only you may say
+;; so: the delegate token speaks as you, and the agent token may not.
+;; Workbench takes nothing else the commander sends as a sign of where
+;; you are: its lines go with the agent token, which never marks you
+;; away or back.  Typing in the orchestrator's terminal brings you back
+;; too, and the header does not see that until the next /away or /back.
+
+(defun emacs-os-commander--away-error (status json)
+  "Return a line describing a failed away request with STATUS and JSON."
+  (cond
+   ((emacs-os-commander--old-workbench-p status json)
+    "This Workbench cannot mark you away or back yet")
+   ((member (alist-get 'code json) '("bad_token" "token_revoked"))
+    (format "The delegate token was refused (%s): wb server token add %s --as-user, then update ~/.authinfo"
+            (alist-get 'code json) emacs-os-commander-user-token-login))
+   (t (emacs-os-commander--error-text status json))))
+
+(defun emacs-os-commander--away-text (want away)
+  "Return the line for an answered away change.
+WANT is non-nil when you said you are away; AWAY is Workbench's answer."
+  (cond
+   ((and want away)
+    "Away: the orchestrator's questions and notices go to your phone; /back when you return")
+   (want "Workbench did not mark you away")
+   (away "Workbench still has you away")
+   (t "Back at the computer: questions and notices stay here")))
+
+(defun emacs-os-commander--away-set (buffer want status json report)
+  "Show in BUFFER the answer STATUS and JSON to an away change.
+WANT is non-nil when you said you are away.  REPORT is called with the
+line to show and non-nil when it failed."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (if (not (eql status 200))
+          (funcall report (emacs-os-commander--away-error status json) t)
+        (let ((away (and (alist-get 'away json) t)))
+          (setq emacs-os-commander--away-flag away)
+          (force-mode-line-update)
+          (funcall report (emacs-os-commander--away-text want away)
+                   (not (eq away (and want t)))))))))
+
+(defun emacs-os-commander--set-away (want report)
+  "Tell Workbench you are away when WANT is non-nil, else back.
+REPORT is called in the commander buffer with a line and non-nil when
+it failed.  Without a delegate token, it says how to make one."
+  (let ((buffer (current-buffer)))
+    (condition-case err
+        (emacs-os-commander--request
+         "POST" "/api/v1/away" `((away . ,(if want t :false)))
+         (lambda (status json)
+           (emacs-os-commander--away-set buffer want status json report))
+         t)
+      (error (funcall report (error-message-string err) t)))))
+
+;;;###autoload
+(defun emacs-os-commander-away ()
+  "Tell Workbench you are away from the computer.
+Its orchestrator's questions and notices then go to your phone, until
+\\[emacs-os-commander-back] or until you type in the orchestrator's terminal.
+This needs the delegate token: see `emacs-os-commander-user-token-login'."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--set-away t #'emacs-os-commander--report-message)))
+
+;;;###autoload
+(defun emacs-os-commander-back ()
+  "Tell Workbench you are back at the computer.
+Its orchestrator's questions and notices then stay at the computer.
+This needs the delegate token: see `emacs-os-commander-user-token-login'."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--set-away nil #'emacs-os-commander--report-message)))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -842,6 +926,10 @@ Interactively, pick it with completion from the levels its model has."
      "set the orchestrator's model from its next turn; alone, pick one" "[NAME]")
     ("/effort" emacs-os-commander--cmd-effort
      "set its effort (low ... max); alone, pick a level" "[LEVEL]")
+    ("/away" emacs-os-commander--cmd-away
+     "tell Workbench you're away: its questions go to your phone")
+    ("/back" emacs-os-commander--cmd-back
+     "tell Workbench you're back at the computer")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
@@ -911,6 +999,14 @@ ARGS, when present, is how `/help' shows the arguments.")
 (defun emacs-os-commander--cmd-effort (&optional arg)
   "Set the orchestrator's effort to ARG, or pick one when ARG is nil."
   (emacs-os-commander--prompt-change 'effort arg))
+
+(defun emacs-os-commander--cmd-away (&optional _arg)
+  "Tell Workbench you are away from the computer; report in the buffer."
+  (emacs-os-commander--set-away t #'emacs-os-commander--report-note))
+
+(defun emacs-os-commander--cmd-back (&optional _arg)
+  "Tell Workbench you are back at the computer; report in the buffer."
+  (emacs-os-commander--set-away nil #'emacs-os-commander--report-note))
 
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
