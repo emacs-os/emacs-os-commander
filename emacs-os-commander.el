@@ -186,6 +186,14 @@ orchestrator how to answer the commander."
 (defvar-local emacs-os-commander--generation 0
   "Counter bumped by `emacs-os-commander-cancel' to drop pending waits.")
 
+(defvar-local emacs-os-commander--thread nil
+  "Id of the conversation lines go to, or nil for this directory's own.
+An id is Workbench's (\"claude:...\" or \"opencode:...\").  /new sets
+it to the conversation it starts; the threads feature's /resume sets it
+too.  While it is set, sends name it instead of the directory and go,
+with their waits, by the delegate token: the agent token may name only
+a conversation its own request opened.")
+
 (defconst emacs-os-commander--spinner-frames
   '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
   "Frames of the header line spinner.")
@@ -616,10 +624,12 @@ EVENT is the process event string."
         (emacs-os-commander--set-pending -1)
         (emacs-os-commander--emit "")))))
 
-(defun emacs-os-commander--wait (buffer generation after started &optional answered)
+(defun emacs-os-commander--wait (buffer generation after started
+                                        &optional answered as-user)
   "Wait for replies in BUFFER to the chat row AFTER, sent at STARTED.
 GENERATION drops the wait when `emacs-os-commander-cancel' ran since.
-ANSWERED is non-nil once a reply was printed."
+ANSWERED is non-nil once a reply was printed.  AS-USER non-nil waits
+with the delegate token, for a row the delegate sent."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (when (= generation emacs-os-commander--generation)
@@ -630,18 +640,22 @@ ANSWERED is non-nil once a reply was printed."
          nil
          (lambda (status json)
            (emacs-os-commander--on-wait buffer generation after started answered
-                                    status json)))))))
+                                    status json as-user))
+         as-user)))))
 
-(defun emacs-os-commander--retry (buffer generation after started answered)
+(defun emacs-os-commander--retry (buffer generation after started answered
+                                         &optional as-user)
   "Call `emacs-os-commander--wait' with these arguments after a pause.
-BUFFER, GENERATION, AFTER, STARTED and ANSWERED are passed on."
+BUFFER, GENERATION, AFTER, STARTED, ANSWERED and AS-USER are passed on."
   (run-at-time emacs-os-commander-retry-delay nil
-               #'emacs-os-commander--wait buffer generation after started answered))
+               #'emacs-os-commander--wait buffer generation after started answered
+               as-user))
 
 (defun emacs-os-commander--on-wait (buffer generation after started answered
-                                       status json)
+                                       status json &optional as-user)
   "Handle a long poll's STATUS and JSON for the row AFTER in BUFFER.
-GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
+GENERATION, STARTED, ANSWERED and AS-USER are as for
+`emacs-os-commander--wait'."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (when (= generation emacs-os-commander--generation)
@@ -657,7 +671,8 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
             (emacs-os-commander--note (emacs-os-commander--error-text status json)
                                   'emacs-os-commander-error)
             (if (memq status '(nil 502 503 504))
-                (emacs-os-commander--retry buffer generation after started answered)
+                (emacs-os-commander--retry buffer generation after started answered
+                                           as-user)
               (emacs-os-commander--finish buffer generation)))
            (t
             (setq emacs-os-commander--listener listener
@@ -676,25 +691,34 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
                 (emacs-os-commander--finish buffer generation))
                ((null listener)
                 (emacs-os-commander--retry buffer generation (or last after)
-                                       started answered))
+                                       started answered as-user))
                (t
                 (emacs-os-commander--wait buffer generation (or last after)
-                                      started answered)))))))))))
+                                      started answered as-user)))))))))))
+
+(defun emacs-os-commander--cid ()
+  "Return a fresh client id for a message, so a retry never lands twice."
+  (format "cc-%x-%04x" (floor (float-time)) (random 65536)))
 
 (defun emacs-os-commander--send (text &optional files)
   "Send TEXT to the orchestrator and print its replies when they come.
-FILES is a list of upload ids to attach to it."
-  (let ((buffer (current-buffer))
-        (generation emacs-os-commander--generation)
-        (started (current-time))
-        (cid (format "cc-%x-%04x" (floor (float-time)) (random 65536))))
+FILES is a list of upload ids to attach to it.  It goes to
+`emacs-os-commander--thread' when that is set, with the delegate
+token; else to this directory's conversation."
+  (let* ((buffer (current-buffer))
+         (generation emacs-os-commander--generation)
+         (started (current-time))
+         (thread emacs-os-commander--thread)
+         (as-user (and thread t)))
     (emacs-os-commander--set-pending 1)
     (condition-case err
         (emacs-os-commander--request
          "POST" "/api/v1/send"
          `((text . ,text)
-           (repo . ,(expand-file-name emacs-os-commander-directory))
-           (cid . ,cid)
+           ,(if thread
+                (cons 'thread thread)
+              (cons 'repo (expand-file-name emacs-os-commander-directory)))
+           (cid . ,(emacs-os-commander--cid))
            ,@(when files `((files . ,(vconcat files)))))
          (lambda (status json)
            (when (buffer-live-p buffer)
@@ -708,7 +732,8 @@ FILES is a list of upload ids to attach to it."
                  (emacs-os-commander--set-listener (alist-get 'listener json))
                  (emacs-os-commander--wait buffer generation
                                        (alist-get 'id (alist-get 'message json))
-                                       started))))))
+                                       started nil as-user)))))
+         as-user)
       (error
        (emacs-os-commander--note (error-message-string err) 'emacs-os-commander-error)
        (emacs-os-commander--finish buffer generation)))))
@@ -1761,6 +1786,125 @@ FILE, then INSTRUCTION, in the minibuffer."
              (list name (emacs-os-commander--file-type file)
                    (emacs-os-commander--file-bytes file)))))))
 
+;;;; A new conversation
+
+;; /new opens a conversation Workbench runs itself (headless) in this
+;; directory, the web app's New chat: `GET /api/v1/thread/new' says
+;; whether New chat is on and which driver to use, `POST' opens it with
+;; the first message.  Both are the user's alone, so they go with the
+;; delegate token, as do later sends to it (`emacs-os-commander--thread').
+
+(defcustom emacs-os-commander-new-driver nil
+  "Driver of the conversations /new starts, or nil for Workbench's pick.
+Workbench picks Claude Code when both drivers can run."
+  :type '(choice (const :tag "Workbench's pick" nil)
+                 (const :tag "Claude Code" "claude")
+                 (const :tag "OpenCode" "opencode")))
+
+(defun emacs-os-commander--new-error (status json)
+  "Return a line describing a failed new conversation with STATUS and JSON."
+  (let ((code (alist-get 'code json)))
+    (cond
+     ((emacs-os-commander--old-workbench-p status json)
+      "This Workbench cannot start a conversation yet")
+     ((equal code "new_chat_off")
+      "New chat is off: turn on New chat in Workbench's Settings (under Web app)")
+     ((equal code "unknown_project")
+      ;; Workbench knows the projects of its live conversations, its
+      ;; tasks and commands.json's repos.
+      (format "Workbench doesn't know %s as a project: /start the orchestrator there first"
+              (abbreviate-file-name emacs-os-commander-directory)))
+     (t (emacs-os-commander--error-text status json)))))
+
+(defun emacs-os-commander--new-options ()
+  "Return what Workbench's New chat offers, or signal a `user-error'.
+It must be on; the answer names the projects and the drivers."
+  (pcase-let ((`(,status . ,json)
+               (emacs-os-commander--request-now "/api/v1/thread/new" t)))
+    (unless (eql status 200)
+      (user-error "%s" (emacs-os-commander--new-error status json)))
+    (unless (alist-get 'on json)
+      (user-error "%s" (emacs-os-commander--new-error
+                        403 '((code . "new_chat_off")))))
+    json))
+
+(defun emacs-os-commander--new-driver (options)
+  "Return the driver to start a conversation on, from OPTIONS.
+OPTIONS is Workbench's New chat answer.  Signal a `user-error' when
+the driver wanted cannot run here."
+  (let* ((drivers (alist-get 'drivers options))
+         (wanted emacs-os-commander-new-driver)
+         (entry (and wanted
+                     (seq-find (lambda (d) (equal (alist-get 'driver d) wanted))
+                               drivers))))
+    (cond
+     ((and wanted (not entry))
+      (user-error "%s is not installed where Workbench runs" wanted))
+     ((and entry (not (alist-get 'ok entry)))
+      (user-error "%s cannot run a new conversation here: %s"
+                  wanted (alist-get 'why entry)))
+     (wanted)
+     ((alist-get 'driver options))
+     (t (user-error "No driver can run a new conversation here%s"
+                    (mapconcat (lambda (d)
+                                 (format "; %s: %s" (alist-get 'driver d)
+                                         (alist-get 'why d)))
+                               drivers ""))))))
+
+(defun emacs-os-commander--new-note (json)
+  "Return the note that names the conversation JSON describes.
+JSON is Workbench's answer to a new conversation."
+  (let ((resume (alist-get 'resume json)))
+    (concat (format "New conversation %s in %s: what you type goes there."
+                    (alist-get 'thread json)
+                    (abbreviate-file-name emacs-os-commander-directory))
+            (if resume (format "\n  At your computer: %s" resume) ""))))
+
+(defun emacs-os-commander--new-started (buffer generation started status json)
+  "Show in BUFFER the answer STATUS and JSON to a new conversation.
+On success, later lines go to it, and its replies to the first message,
+sent at STARTED, are awaited unless GENERATION was cancelled."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (if (not (and (eql status 200) (alist-get 'thread json)))
+          (progn
+            (emacs-os-commander--report-note
+             (emacs-os-commander--new-error status json) t)
+            (emacs-os-commander--finish buffer generation))
+        (setq emacs-os-commander--thread (alist-get 'thread json))
+        (emacs-os-commander--report-note (emacs-os-commander--new-note json) nil)
+        (emacs-os-commander--wait buffer generation
+                                  (alist-get 'id (alist-get 'message json))
+                                  started nil t)))))
+
+(defun emacs-os-commander--new (text)
+  "Start a new conversation in this directory with TEXT as its first line.
+With TEXT nil, read it.  Workbench runs the conversation itself; later
+lines go to it.  Signal a `user-error' when it cannot start."
+  (let* ((driver (emacs-os-commander--new-driver
+                  (emacs-os-commander--new-options)))
+         (text (string-trim (or text (read-string "First message: "))))
+         (buffer (current-buffer))
+         (generation emacs-os-commander--generation)
+         (started (current-time)))
+    (when (string-empty-p text)
+      (user-error "A new conversation starts with a message"))
+    (emacs-os-commander--set-pending 1)
+    (condition-case err
+        (emacs-os-commander--request
+         "POST" "/api/v1/thread/new"
+         `((repo . ,(expand-file-name emacs-os-commander-directory))
+           (driver . ,driver)
+           (text . ,text)
+           (cid . ,(emacs-os-commander--cid)))
+         (lambda (status json)
+           (emacs-os-commander--new-started buffer generation started
+                                            status json))
+         t)
+      (error
+       (emacs-os-commander--report-note (error-message-string err) t)
+       (emacs-os-commander--finish buffer generation)))))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -1775,6 +1919,8 @@ FILE, then INSTRUCTION, in the minibuffer."
      "set its effort (low ... max); alone, pick a level" "[LEVEL]")
     ("/answer" emacs-os-commander--cmd-answer
      "answer its question or permission prompt (needs a delegate token)")
+    ("/new" emacs-os-commander--cmd-new
+     "start a new conversation here; TEXT is its first message" "[TEXT]")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
@@ -1854,6 +2000,13 @@ ARGS, when present, is how `/help' shows the arguments.")
       (emacs-os-commander--answer #'emacs-os-commander--report-ask-note)
     (quit (emacs-os-commander--report-ask-note "Cancelled" nil))
     (error (emacs-os-commander--report-ask-note (error-message-string err) t))))
+
+(defun emacs-os-commander--cmd-new (&optional arg)
+  "Start a new conversation with ARG as its first message, or read one."
+  (condition-case err
+      (emacs-os-commander--new arg)
+    (quit (emacs-os-commander--report-note "Cancelled" nil))
+    (error (emacs-os-commander--report-note (error-message-string err) t))))
 
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
