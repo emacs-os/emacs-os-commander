@@ -35,8 +35,9 @@
 ;; emacs-os-commander-as-user), speaks as you, for what Workbench keeps
 ;; from agent tokens: answering the orchestrator's questions and
 ;; permission prompts (/answer), starting and switching conversations
-;; (/new, /resume), the permission mode (/mode) and marking you away
-;; (/away, /back).  Only you can make one, in your own terminal.
+;; (/new, /resume), a permission mode that bypasses asking (/mode) and
+;; marking you away (/away, /back).  Only you can make one, in your own
+;; terminal.
 ;;
 ;; The header line follows the chat's event stream, so it shows the
 ;; orchestrator coming and going as it happens and, while a reply is
@@ -87,7 +88,8 @@ The entry's host and port are taken from `emacs-os-commander-url'."
 A delegate token (wbu-, made with `wb server token add NAME --as-user')
 speaks as you.  The commander uses it only for what Workbench keeps
 from agent tokens: answering the orchestrator's questions, starting
-and switching conversations, marking you away and the permission mode.
+and switching conversations, marking you away and a permission mode
+that bypasses asking.
 Without the entry those commands say how to make one.  The entry's host
 and port are taken from `emacs-os-commander-url'."
   :type 'string)
@@ -396,18 +398,31 @@ first."
 (defun emacs-os-commander--error-text (status json &optional as-user)
   "Return a line describing the failed request with STATUS and JSON.
 AS-USER non-nil means the request went with the delegate token, so a
-refused token is that one."
+refused token is that one.  While a conversation is picked, requests
+name it, so a missing conversation is that one."
   (let ((code (alist-get 'code json))
         (text (alist-get 'error json)))
     (cond
      ((null status)
       (format "Workbench's chat isn't answering at %s (wb server on starts it)"
               emacs-os-commander-url))
+     ;; A request that named the picked conversation: it is gone, and
+     ;; /start would not bring it back.
+     ((and emacs-os-commander--thread
+           (or (equal code "no_thread")
+               (and (eql status 404)
+                    (string-prefix-p "no conversation" (or text "")))))
+      (format "Conversation %s is gone: /resume picks another, /resume current goes back"
+              (emacs-os-commander--thread-label)))
      ((equal code "no_thread")
       (format "No orchestrator session in %s: /start launches one"
               (abbreviate-file-name emacs-os-commander-directory)))
      ((member code '("bad_token" "token_revoked"))
       (emacs-os-commander--token-refused-text code as-user))
+     ((and as-user (equal code "agent_forbidden"))
+      (format "Workbench refused: the entry for %s holds an agent token; this needs a delegate token (wb server token add %s --as-user)"
+              emacs-os-commander-user-token-login
+              emacs-os-commander-user-token-login))
      (text (format "%s (%s)" text status))
      (t (format "HTTP %s" status)))))
 
@@ -756,9 +771,11 @@ what the orchestrator is doing gets the room left."
                  (emacs-os-commander--set-listener
                   (alist-get 'listener json))))
           ;; `state' comes first on every connection: a resync, so the
-          ;; usage events missed while it was down are made up for.
+          ;; usage and activity events missed while it was down are
+          ;; made up for.
           (when (equal type "state")
-            (emacs-os-commander--usage-refresh)))))))
+            (emacs-os-commander--usage-refresh)
+            (emacs-os-commander--activity-refresh)))))))
 
 (defun emacs-os-commander--listener-thread-p (thread)
   "Return t if THREAD, a conversation's id, is the listener's.
@@ -1064,7 +1081,7 @@ token while it is a conversation: see `emacs-os-commander--as-user-p'."
 
 (defun emacs-os-commander--cid ()
   "Return a fresh client id for a message, so a retry never lands twice."
-  (format "cc-%x-%04x" (floor (float-time)) (random 65536)))
+  (format "cc-%x-%08x" (floor (float-time)) (random 4294967296)))
 
 (defun emacs-os-commander--send (text &optional files)
   "Send TEXT to the orchestrator and print its replies when they come.
@@ -1106,6 +1123,9 @@ with the delegate token; else to this directory's conversation."
                            (and (stringp (alist-get 'thread json))
                                 (alist-get 'thread json))))
                    (emacs-os-commander--activity-note-answer json)
+                   ;; A turn already running sends no change until its
+                   ;; next step: read where it is now.
+                   (emacs-os-commander--activity-refresh)
                    (emacs-os-commander--wait buffer generation
                                              (alist-get 'id (alist-get 'message json))
                                              started nil as-user)))))
@@ -1260,14 +1280,19 @@ Interactively, pick it with completion from the levels its model has."
    (t (emacs-os-commander--error-text
        status json (emacs-os-commander--as-user-p)))))
 
-(defun emacs-os-commander--compact (report)
+(defun emacs-os-commander--compact (instructions report)
   "Ask the chat to compact the orchestrator's context, then call REPORT.
-REPORT is called in the commander buffer with a line and non-nil when
-it failed."
+INSTRUCTIONS, a string or nil, says what the summary must keep; it is
+sent as the request's `instructions' unless it is nil or empty.  REPORT
+is called in the commander buffer with a line and non-nil when it
+failed."
   (let ((buffer (current-buffer)))
     (condition-case err
         (emacs-os-commander--request
-         "POST" "/api/v1/compact" (emacs-os-commander--target)
+         "POST" "/api/v1/compact"
+         (append (emacs-os-commander--target)
+                 (and instructions (not (string-empty-p instructions))
+                      `((instructions . ,instructions))))
          (lambda (status json)
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
@@ -1277,13 +1302,20 @@ it failed."
       (error (funcall report (error-message-string err) t)))))
 
 ;;;###autoload
-(defun emacs-os-commander-compact ()
+(defun emacs-os-commander-compact (&optional instructions)
   "Compact the orchestrator's context, so a long conversation goes on.
 Workbench's chat compacts it now, or from its next turn while one
-runs; the answer is shown in the echo area."
-  (interactive)
-  (with-current-buffer (emacs-os-commander-buffer)
-    (emacs-os-commander--compact #'emacs-os-commander--report-message)))
+runs; the answer is shown in the echo area.  INSTRUCTIONS, when
+non-nil, says what the summary must keep; interactively, with a
+prefix argument, ask for them."
+  (interactive
+   (list (and current-prefix-arg (read-string "Keep in the summary: "))))
+  (let ((instructions (and instructions
+                           (not (string-blank-p instructions))
+                           (string-trim instructions))))
+    (with-current-buffer (emacs-os-commander-buffer)
+      (emacs-os-commander--compact instructions
+                                   #'emacs-os-commander--report-message))))
 
 ;;;; Questions and permission prompts
 
@@ -1304,6 +1336,11 @@ runs; the answer is shown in the echo area."
 (defvar-local emacs-os-commander--asks-stream nil
   "Network process of the delegate token's event stream, or nil.")
 
+(defvar-local emacs-os-commander--asks-threads nil
+  "The state's `threads' as the delegate token's stream last gave them.
+A patch carries `threads' only when they change, so a patch's prompts
+are matched against these.")
+
 (defvar-local emacs-os-commander--asks-stream-delay 1
   "Seconds before the delegate token's stream connects again.")
 
@@ -1322,8 +1359,9 @@ runs; the answer is shown in the echo area."
 (defun emacs-os-commander--ask-here-p (ask threads)
   "Return t if ASK is a prompt of this directory's conversation.
 THREADS is the state's `threads', which names each conversation's
-project while two or more can take a message.  Otherwise only ASK's
-`where', the project's name without its directory, tells."
+project while two or more can take a message, or one runs headless.
+Otherwise only ASK's `where', the project's name without its
+directory, tells."
   (let* ((thread (alist-get 'thread ask))
          (row (and thread
                    (seq-find (lambda (th) (equal (alist-get 'thread th) thread))
@@ -1336,13 +1374,15 @@ project while two or more can take a message.  Otherwise only ASK's
               (directory-file-name
                (expand-file-name emacs-os-commander-directory)))))))
 
-(defun emacs-os-commander--asks-of (state)
+(defun emacs-os-commander--asks-of (state &optional threads)
   "Return the open prompts of this directory in STATE, or `off'.
-STATE is Workbench's state, or a patch of it from the stream; either
-carries `asks' only while answering prompts outside the terminal is on."
+STATE is Workbench's state, which carries `asks' only while answering
+prompts outside the terminal is on, or a patch that carries them.
+THREADS, when non-nil, is the state's `threads' to match them against,
+in place of STATE's own."
   (if (not (assq 'asks state))
       'off
-    (let ((threads (alist-get 'threads state)))
+    (let ((threads (or threads (alist-get 'threads state))))
       (seq-filter (lambda (ask)
                     (and (equal (alist-get 'state ask) "open")
                          (emacs-os-commander--ask-here-p ask threads)))
@@ -1418,8 +1458,9 @@ SHORT means the count alone."
 ;;;;; The delegate token's stream
 
 (defun emacs-os-commander--sse-json (event)
-  "Return the data of EVENT, a raw `state' or `patch' event, as JSON.
-Return nil for any other event."
+  "Return (TYPE . JSON) for EVENT, a raw `state', `patch' or `activity'.
+TYPE is the event's name; JSON its data, an alist.  Return nil for any
+other event, or for data that is not a JSON object."
   (let (type data)
     (dolist (line (split-string event "\n"))
       (cond ((string-prefix-p "event:" line)
@@ -1427,19 +1468,37 @@ Return nil for any other event."
             ((string-prefix-p "data:" line)
              (setq data (concat (and data (concat data "\n"))
                                 (string-trim-left (substring line 5)))))))
-    (and (member type '("state" "patch")) data
-         (ignore-errors
-           (json-parse-string data :object-type 'alist :array-type 'list
-                              :null-object nil :false-object nil)))))
+    (let ((json (and (member type '("state" "patch" "activity")) data
+                     (ignore-errors
+                       (json-parse-string data :object-type 'alist
+                                          :array-type 'list :null-object nil
+                                          :false-object nil)))))
+      (and (consp json) (cons type json)))))
 
 (defun emacs-os-commander--asks-stream-event (buffer event)
   "Apply EVENT, a raw event of the delegate token's stream, to BUFFER.
-A patch carries every field but the messages whole, `asks' too."
-  (let ((json (emacs-os-commander--sse-json event)))
+A `state' is whole: without `asks', answering prompts here is off.  A
+patch carries a field other than the messages only when it changes,
+whole: without `asks', the prompts are as they were.  An `activity'
+event tells what a conversation the commander picked is doing."
+  (pcase-let ((`(,type . ,json) (emacs-os-commander--sse-json event)))
     (when (and json (buffer-live-p buffer))
       (with-current-buffer buffer
         (setq emacs-os-commander--asks-stream-delay 1)
-        (emacs-os-commander--asks-update (emacs-os-commander--asks-of json))))))
+        (cond
+         ((equal type "activity")
+          (emacs-os-commander--activity-event json))
+         ((equal type "state")
+          (setq emacs-os-commander--asks-threads (alist-get 'threads json))
+          (emacs-os-commander--asks-update
+           (emacs-os-commander--asks-of json emacs-os-commander--asks-threads)))
+         (t
+          (when (assq 'threads json)
+            (setq emacs-os-commander--asks-threads (alist-get 'threads json)))
+          (when (assq 'asks json)
+            (emacs-os-commander--asks-update
+             (emacs-os-commander--asks-of
+              json emacs-os-commander--asks-threads)))))))))
 
 (defun emacs-os-commander--asks-stream-sentinel (proc event)
   "Send the request once PROC connects; reconnect when it ends.
@@ -1497,6 +1556,7 @@ Signal a `user-error' when Workbench cannot list them."
                (emacs-os-commander--request-now "/api/v1/state" t)))
     (unless (eql status 200)
       (user-error "%s" (emacs-os-commander--delegate-error status json)))
+    (setq emacs-os-commander--asks-threads (alist-get 'threads json))
     (let ((asks (emacs-os-commander--asks-of json)))
       (when (eq asks 'off)
         (emacs-os-commander--asks-update nil)
@@ -1608,19 +1668,42 @@ its own answer; several only where it takes several."
         (user-error "No answer given"))
       values)))
 
+(defun emacs-os-commander--read-dismiss (ask)
+  "Return non-nil if question ASK is to be dismissed rather than answered.
+A question without questions can only be dismissed, so dismiss is
+then the only choice offered."
+  (let* ((none (null (alist-get 'questions ask)))
+         (choice (completing-read
+                  (format-prompt "%s -- %s" (if none "dismiss" "answer")
+                                 (emacs-os-commander--ask-summary ask)
+                                 (if none "nothing to answer, dismiss"
+                                   "answer or dismiss"))
+                  (if none '("dismiss") '("answer" "dismiss"))
+                  nil t nil nil (if none "dismiss" "answer"))))
+    (pcase choice
+      ("answer" nil)
+      ("dismiss" t)
+      (_ (user-error "No answer given")))))
+
 (defun emacs-os-commander--read-answer (ask)
   "Read the answer to ASK; return (BODY . SAID).
-BODY is the request to POST /api/v1/ask; SAID tells what was answered."
+BODY is the request to POST /api/v1/ask; SAID tells what is being
+answered.  A question may be dismissed, which rejects it."
   (let ((id (alist-get 'id ask)))
-    (if (emacs-os-commander--question-p ask)
-        (let ((answers (mapcar #'emacs-os-commander--read-question
-                               (alist-get 'questions ask))))
-          (cons `((id . ,id) (answers . ,(vconcat (mapcar #'vconcat answers))))
-                (format "Answered %s"
-                        (mapconcat (lambda (a) (string-join a ", ")) answers "; "))))
+    (cond
+     ((and (emacs-os-commander--question-p ask)
+           (emacs-os-commander--read-dismiss ask))
+      (cons `((id . ,id) (reply . "reject")) "Dismissing"))
+     ((emacs-os-commander--question-p ask)
+      (let ((answers (mapcar #'emacs-os-commander--read-question
+                             (alist-get 'questions ask))))
+        (cons `((id . ,id) (answers . ,(vconcat (mapcar #'vconcat answers))))
+              (format "Answering %s"
+                      (mapconcat (lambda (a) (string-join a ", ")) answers "; ")))))
+     (t
       (let ((reply (emacs-os-commander--read-permission ask)))
         (cons `((id . ,id) (reply . ,reply))
-              (if (equal reply "once") "Allowed once" "Rejected"))))))
+              (if (equal reply "once") "Allowing once" "Rejecting")))))))
 
 (defun emacs-os-commander--answer-error (status json)
   "Return a line describing a refused answer with STATUS and JSON."
@@ -1639,8 +1722,10 @@ BODY is the request to POST /api/v1/ask; SAID tells what was answered."
 
 (defun emacs-os-commander--post-answer (ask body said report)
   "Send BODY, the answer to ASK, and call REPORT with how it went.
-SAID tells what was answered.  REPORT is called in the commander
-buffer with a line and non-nil when it failed."
+SAID tells what is being answered.  REPORT is called in the commander
+buffer with a line and non-nil when it failed.  Workbench takes the
+answer and passes it on (the card is `answering'); how it settles
+comes in later patches."
   (let ((buffer (current-buffer))
         (summary (emacs-os-commander--ask-summary ask)))
     (condition-case err
@@ -2247,8 +2332,9 @@ Workbench picks Claude Code when both drivers can run."
                  (const :tag "Claude Code" "claude")
                  (const :tag "OpenCode" "opencode")))
 
-(defun emacs-os-commander--new-error (status json)
-  "Return a line describing a failed new conversation with STATUS and JSON."
+(defun emacs-os-commander--new-error (status json &optional driver)
+  "Return a line describing a failed new conversation with STATUS and JSON.
+DRIVER is the driver it was to run on, or nil before one is known."
   (let ((code (alist-get 'code json)))
     (cond
      ((emacs-os-commander--old-workbench-p status json t)
@@ -2260,6 +2346,12 @@ Workbench picks Claude Code when both drivers can run."
       ;; tasks and commands.json's repos.
       (format "Workbench doesn't know %s as a project: /start the orchestrator there first"
               (abbreviate-file-name emacs-os-commander-directory)))
+     ((equal code "driver_unavailable")
+      (format "Driver %s cannot run a new conversation here: %s"
+              (or driver "picked") (or (alist-get 'error json)
+                                       "Workbench gave no reason")))
+     ((equal code "cid_reused")
+      "Workbench took this for an earlier request and opened nothing: /new again")
      (t (emacs-os-commander--error-text status json t)))))
 
 (defun emacs-os-commander--new-options ()
@@ -2306,18 +2398,34 @@ JSON is Workbench's answer to a new conversation."
                     (abbreviate-file-name emacs-os-commander-directory))
             (if resume (format "\n  At your computer: %s" resume) ""))))
 
-(defun emacs-os-commander--new-started (buffer generation started status json)
+(defun emacs-os-commander--new-title (json text)
+  "Return the title of the conversation JSON, Workbench's answer, names.
+That is its row's in the answer's state `threads', else TEXT, its
+first message, cut to a line."
+  (let* ((id (alist-get 'thread json))
+         (row (seq-find (lambda (r) (equal (alist-get 'thread r) id))
+                        (alist-get 'threads (alist-get 'state json)))))
+    (or (emacs-os-commander--nonblank (alist-get 'title row))
+        (truncate-string-to-width
+         (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " text))
+         40 nil nil "…"))))
+
+(defun emacs-os-commander--new-started (buffer generation started status json
+                                               driver text)
   "Show in BUFFER the answer STATUS and JSON to a new conversation.
-On success, later lines go to it, and its replies to the first message,
+DRIVER is the driver asked for and TEXT the first message.  On
+success, later lines go to it, and its replies to the first message,
 sent at STARTED, are awaited unless GENERATION was cancelled."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (if (not (and (eql status 200) (alist-get 'thread json)))
           (progn
             (emacs-os-commander--report-note
-             (emacs-os-commander--new-error status json) t)
+             (emacs-os-commander--new-error status json driver) t)
             (emacs-os-commander--finish buffer generation))
-        (emacs-os-commander--set-thread (alist-get 'thread json))
+        (emacs-os-commander--set-thread
+         (alist-get 'thread json)
+         (emacs-os-commander--new-title json text))
         (when (and (> emacs-os-commander--pending 0)
                    (= generation emacs-os-commander--generation))
           (setq emacs-os-commander--pending-target
@@ -2353,7 +2461,7 @@ lines go to it.  Signal a `user-error' when it cannot start."
            (cid . ,(emacs-os-commander--cid)))
          (lambda (status json)
            (emacs-os-commander--new-started buffer generation started
-                                            status json))
+                                            status json driver text))
          t)
       (error
        (emacs-os-commander--report-note (error-message-string err) t)
@@ -2364,7 +2472,10 @@ lines go to it.  Signal a `user-error' when it cannot start."
 ;; How full the orchestrator's context is and how close its rate limits
 ;; are: `GET /api/v1/usage', and a `usage' event on the stream after
 ;; each turn, both {thread, context: {used, limit, percent} | null,
-;; limits: [{name, percent, resets_at}] | null}.
+;; limits: [{kind, percent, resets_at | null}] | null}.  A limit's
+;; `kind' is shown as the host names it ("five_hour", "seven_day", a
+;; gateway's "spend_limit"); limits are null off a subscription and on
+;; OpenCode.
 
 (defun emacs-os-commander--usage-path ()
   "Return the chat path of the orchestrator's usage.
@@ -2449,13 +2560,14 @@ the date.  A VALUE that is not a time is shown as it is."
        time))))
 
 (defun emacs-os-commander--limit-text (limit)
-  "Return a phrase about LIMIT, one of the usage's rate limits."
-  (let ((name (or (alist-get 'name limit) "limit"))
+  "Return a phrase about LIMIT, one of the usage's rate limits.
+It is named by its `kind', as the host gives it."
+  (let ((kind (or (alist-get 'kind limit) "limit"))
         (percent (alist-get 'percent limit))
         (resets (alist-get 'resets_at limit)))
     (concat (if (numberp percent)
-                (format "%s %d%%" name (round percent))
-              (format "%s not reported" name))
+                (format "%s %d%%" kind (round percent))
+              (format "%s not reported" kind))
             (if resets
                 (format " (resets %s)" (emacs-os-commander--format-reset resets))
               ""))))
@@ -2541,8 +2653,7 @@ shows the context's share from then on, kept current after each turn."
 ;;;; What the orchestrator is doing
 
 ;; While a reply is pending the header shows what the orchestrator is
-;; doing, after the spinner.  An agent token's view carries three
-;; sources, all of them pushed or already answered, so nothing here asks:
+;; doing, after the spinner.  Three sources tell it:
 ;;
 ;; - the listener's `waiting' fact, {kind, tool, since, what?}, a dialog
 ;;   up in its terminal, in the stream's state and patch events and in
@@ -2553,9 +2664,16 @@ shows the context's share from then on, kept current after each turn."
 ;;   driver} and names `waiting' only in the user's state `driver': it is
 ;;   asked to document it on the listener, for any client.  Without it
 ;;   the header falls back to the activity line or "thinking";
-;; - an `activity' event on the stream, {thread, line, tool?, since},
-;;   an empty line meaning the turn ended (proposed to Workbench; a
-;;   Workbench without it never sends one);
+;; - the conversation's activity, {thread, state: idle | working |
+;;   waiting, line, tool | null, what | null, since}: an `activity'
+;;   event on the stream at each change, and `GET /api/v1/activity'
+;;   (repo or thread), read once when a send is answered and once when
+;;   the stream connects again, for a turn already running.  Idle ends
+;;   the turn; waiting is a dialog, like the listener's fact.  The agent
+;;   token reads its own conversation's; a conversation picked with
+;;   /new or /resume is read with the delegate token, whose stream
+;;   carries its events.  A Workbench without it sends none and
+;;   answers the read 404, and the header falls back;
 ;; - `thread_state' on the send's and the long polls' answers, {state,
 ;;   since, tasks: [{name, phase}]}, for a conversation Workbench runs.
 ;;
@@ -2588,18 +2706,64 @@ sending, `emacs-os-commander--thread'.")
         emacs-os-commander--activity-thread nil
         emacs-os-commander--thread-state nil))
 
+(defun emacs-os-commander--activity-ours-p (thread)
+  "Return t if THREAD, an activity's conversation id or nil, is the reply's.
+The reply's conversation is the one the send's answer named; before
+that answer, the picked one or this directory's own."
+  (let ((want (or emacs-os-commander--activity-thread
+                  emacs-os-commander--thread
+                  emacs-os-commander--home-thread)))
+    (and (or (not (stringp thread))
+             (null want)
+             (equal thread want))
+         t)))
+
+(defun emacs-os-commander--activity-ended-p (json)
+  "Return t if JSON, an activity, says the turn is over.
+State idle says so, whatever its line; an activity without a state,
+by its empty line."
+  (let ((state (alist-get 'state json)))
+    (and (if state
+             (equal state "idle")
+           (equal (alist-get 'line json) ""))
+         t)))
+
 (defun emacs-os-commander--activity-event (json)
-  "Record JSON, the data of an `activity' event, while a reply is pending.
-An event for another conversation is ignored; an empty `line' means the
+  "Record JSON, an activity, while a reply is pending.
+An activity of another conversation is ignored; state idle means the
 turn ended."
-  (let ((thread (alist-get 'thread json))
-        (line (alist-get 'line json)))
-    (when (and (> emacs-os-commander--pending 0)
-               (or (null thread) (null emacs-os-commander--activity-thread)
-                   (equal thread emacs-os-commander--activity-thread)))
-      (setq emacs-os-commander--activity
-            (unless (equal line "") json))
-      (force-mode-line-update))))
+  (when (and (> emacs-os-commander--pending 0)
+             (emacs-os-commander--activity-ours-p (alist-get 'thread json)))
+    (setq emacs-os-commander--activity
+          (unless (emacs-os-commander--activity-ended-p json) json))
+    (force-mode-line-update)))
+
+(defun emacs-os-commander--activity-path (target)
+  "Return the chat path of the activity of TARGET, a request's target."
+  (pcase-let ((`((,key . ,value)) target))
+    (format "/api/v1/activity?%s=%s" key (url-hexify-string value))))
+
+(defun emacs-os-commander--activity-refresh ()
+  "Read once what the pending reply's conversation is doing, quietly.
+Only while a reply is pending: a change comes on the stream, but a
+turn already running when the send landed, or when the stream
+reconnected, sends none until its next step.  Any answer but 200, an
+older Workbench's 404 or 403 included, changes nothing."
+  (when (> emacs-os-commander--pending 0)
+    (pcase-let ((`(,target ,as-user)
+                 (or emacs-os-commander--pending-target
+                     (list (emacs-os-commander--target)
+                           (emacs-os-commander--as-user-p)))))
+      (when target
+        (let ((buffer (current-buffer)))
+          (ignore-errors
+            (emacs-os-commander--request
+             "GET" (emacs-os-commander--activity-path target) nil
+             (lambda (status json)
+               (when (and (eql status 200) (consp json) (buffer-live-p buffer))
+                 (with-current-buffer buffer
+                   (emacs-os-commander--activity-event json))))
+             as-user)))))))
 
 (defun emacs-os-commander--activity-note-answer (json)
   "Record the conversation and its state from JSON, a send's or a wait's."
@@ -2623,10 +2787,12 @@ turn ended."
          t)))
 
 (defun emacs-os-commander--elapsed (since)
-  "Return how long ago SINCE, seconds since the epoch, was: \"12s\", \"3m\".
-Return nil when SINCE is not a time in the last day."
-  (when (numberp since)
-    (let ((ago (- (float-time) since)))
+  "Return how long ago SINCE was: \"12s\", \"3m\".
+SINCE is epoch seconds or milliseconds, or an ISO 8601 time; see
+`emacs-os-commander--parse-time'.  Return nil when it is not a time
+in the last day."
+  (when-let* ((time (emacs-os-commander--parse-time since)))
+    (let ((ago (float-time (time-since time))))
       (cond ((or (< ago 0) (>= ago 86400)) nil)
             ((< ago 60) (format "%ds" ago))
             ((< ago 3600) (format "%dm" (/ ago 60)))
@@ -2662,6 +2828,24 @@ Nil when it only says the turn runs: the spinner says that already."
                  (mapconcat (lambda (task) (format "%s" (alist-get 'name task)))
                             running ", ")))))))
 
+(defun emacs-os-commander--nonblank (value)
+  "Return VALUE when it is a string that is not blank, else nil."
+  (and (stringp value) (not (string-blank-p value)) value))
+
+(defun emacs-os-commander--activity-event-text (event)
+  "Return a line for EVENT, an activity, or nil.
+A working activity shows its line, or its tool and what it works on;
+a waiting one is a dialog, \"waiting on you: ...\"."
+  (let* ((line (emacs-os-commander--nonblank (alist-get 'line event)))
+         (tool (emacs-os-commander--nonblank (alist-get 'tool event)))
+         (what (emacs-os-commander--nonblank (alist-get 'what event)))
+         (text (or line
+                   (and tool (concat tool (if what (format " (%s)" what) "")))
+                   what)))
+    (cond ((equal (alist-get 'state event) "waiting")
+           (concat "waiting on you" (if text (concat ": " text) "")))
+          (text))))
+
 (defun emacs-os-commander--activity-line ()
   "Return (LINE . SINCE): what the orchestrator is doing, or nil."
   (let ((waiting (and (emacs-os-commander--listener-here-p)
@@ -2673,9 +2857,12 @@ Nil when it only says the turn runs: the spinner says that already."
      ((and (consp waiting)
            (setq line (emacs-os-commander--waiting-text waiting)))
       (cons line (alist-get 'since waiting)))
+     ;; A dialog the activity reports outranks any working line.
+     ((and event (equal (alist-get 'state event) "waiting")
+           (setq line (emacs-os-commander--activity-event-text event)))
+      (cons line (alist-get 'since event)))
      ((and event
-           (setq line (or (alist-get 'line event) (alist-get 'tool event)))
-           (stringp line) (not (string-blank-p line)))
+           (setq line (emacs-os-commander--activity-event-text event)))
       (cons line (alist-get 'since event)))
      ((and (consp state)
            (setq line (emacs-os-commander--thread-state-text state)))
@@ -2698,27 +2885,35 @@ Nil when there is nothing to show or too little room for it."
 
 ;;;; Permission mode
 
-;; The orchestrator's permission mode (Claude Code's default, plan,
-;; acceptEdits, bypassPermissions, or the driver's own) is the user's
-;; to set: Workbench keeps it from agent tokens, so every request here
-;; sends the delegate token.
+;; The orchestrator's permission mode: Claude Code's default, plan,
+;; acceptEdits, bypassPermissions, or the driver's own.  Anyone with
+;; the agent token may read the mode and switch among the asking modes;
+;; a mode that bypasses asking is the user's, so it goes with the
+;; delegate token after a yes.  A picked conversation's mode goes with
+;; the delegate token, as every request about it does.  Claude Code's
+;; mode cannot be set from here (`settable' false): press Shift+Tab in
+;; its terminal.
 
 (defun emacs-os-commander--mode-path ()
   "Return the chat path of the orchestrator's permission mode.
 It names the picked conversation, else this directory."
   (concat "/api/v1/mode?" (emacs-os-commander--target-query)))
 
-(defun emacs-os-commander--mode-error (status json)
-  "Return a line describing a failed mode request with STATUS and JSON."
+(defconst emacs-os-commander--mode-not-settable
+  "The permission mode can't be changed from here: press Shift+Tab in its terminal"
+  "What to say when Workbench cannot set the driver's permission mode.
+Workbench's own text, when it gives one, is shown instead.")
+
+(defun emacs-os-commander--mode-error (status json &optional as-user)
+  "Return a line describing a failed mode request with STATUS and JSON.
+AS-USER non-nil means the request went with the delegate token."
   (let ((code (alist-get 'code json)))
     (cond
-     ((emacs-os-commander--old-workbench-p status json t)
+     ((emacs-os-commander--old-workbench-p status json as-user)
       "This Workbench cannot set the permission mode yet")
-     ((equal code "agent_forbidden")
-      (format "Workbench refused: the entry for %s holds an agent token; the mode needs a delegate token (wb server token add %s --as-user)"
-              emacs-os-commander-user-token-login
-              emacs-os-commander-user-token-login))
-     (t (emacs-os-commander--error-text status json t)))))
+     ((equal code "not_settable")
+      (or (alist-get 'error json) emacs-os-commander--mode-not-settable))
+     (t (emacs-os-commander--error-text status json as-user)))))
 
 (defun emacs-os-commander--set-mode-info (mode)
   "Record MODE, the orchestrator's permission mode or nil, and redraw."
@@ -2756,13 +2951,15 @@ package does not know is treated as the riskier kind."
 
 (defun emacs-os-commander--mode-choices ()
   "Return the chat's answer about the permission mode and its choices.
-Record the current mode on the way.  Signal a `user-error' when the
-chat cannot give it, or when no delegate token is set up."
-  (pcase-let ((`(,status . ,json)
-               (emacs-os-commander--request-now
-                (emacs-os-commander--mode-path) t)))
+Record the current mode on the way.  It goes with the agent token, or
+with the delegate token while a conversation is picked.  Signal a
+`user-error' when the chat cannot give it."
+  (pcase-let* ((as-user (emacs-os-commander--as-user-p))
+               (`(,status . ,json)
+                (emacs-os-commander--request-now
+                 (emacs-os-commander--mode-path) as-user)))
     (unless (eql status 200)
-      (user-error "%s" (emacs-os-commander--mode-error status json)))
+      (user-error "%s" (emacs-os-commander--mode-error status json as-user)))
     (emacs-os-commander--set-mode-info (alist-get 'mode json))
     json))
 
@@ -2787,13 +2984,14 @@ the driver's list, or nil when the driver has none."
        (format "Mode %s may let the orchestrator act without asking you first.  Set it? "
                mode))))
 
-(defun emacs-os-commander--mode-set (buffer status json report)
+(defun emacs-os-commander--mode-set (buffer status json report as-user)
   "Show in BUFFER the answer STATUS and JSON to a mode change.
-REPORT is called with the line to show and non-nil when it failed."
+REPORT is called with the line to show and non-nil when it failed.
+AS-USER non-nil means the change went with the delegate token."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (if (not (eql status 200))
-          (funcall report (emacs-os-commander--mode-error status json) t)
+          (funcall report (emacs-os-commander--mode-error status json as-user) t)
         (let ((mode (alist-get 'mode json)))
           (emacs-os-commander--set-mode-info mode)
           (funcall report
@@ -2804,53 +3002,65 @@ REPORT is called with the line to show and non-nil when it failed."
                              (_ "")))
                    nil))))))
 
-(defun emacs-os-commander--post-mode (mode report)
+(defun emacs-os-commander--post-mode (mode report as-user)
   "Ask the chat to set the orchestrator's permission MODE, then REPORT.
 REPORT is called in the commander buffer with a line and non-nil when
-it failed."
+it failed.  AS-USER non-nil sends the delegate token."
   (let ((buffer (current-buffer)))
     (condition-case err
         (emacs-os-commander--request
          "POST" "/api/v1/mode"
          `(,@(emacs-os-commander--target) (mode . ,mode))
          (lambda (status json)
-           (emacs-os-commander--mode-set buffer status json report))
-         t)
+           (emacs-os-commander--mode-set buffer status json report as-user))
+         as-user)
       (error (funcall report (error-message-string err) t)))))
 
 (defun emacs-os-commander--change-mode (mode report)
   "Set the permission MODE, or pick it when MODE is nil; then REPORT.
-A mode that bypasses asking is confirmed first.  Signal a `user-error'
-that says how to make one when no delegate token is set up."
+The choices are read first: when Workbench cannot set the driver's
+mode (`settable' false), nothing is asked or sent and REPORT says how
+to change it; an answer without `settable' is taken as settable, and a
+refusal then comes from the POST.  The asking modes go with the agent
+token (the delegate token while a conversation is picked); a mode that
+bypasses asking needs the delegate token, and is confirmed first."
   (emacs-os-commander--check-owner "set the permission mode")
-  ;; Before any prompt: say how to make the token, not ask in vain.
-  (emacs-os-commander--token t)
-  (let ((mode (or mode
-                  (emacs-os-commander--pick-mode
-                   (emacs-os-commander--mode-choices)))))
-    (if (and mode (emacs-os-commander--confirm-mode mode))
-        (progn
-          ;; The prompts could have been answered by emacs-os-mcp.
-          (emacs-os-commander--check-owner "set the permission mode")
-          (emacs-os-commander--post-mode mode report))
-      (funcall report "Permission mode unchanged" nil))))
+  (let* ((choices (emacs-os-commander--mode-choices))
+         (current (alist-get 'mode choices)))
+    (if (and (assq 'settable choices) (not (alist-get 'settable choices)))
+        (funcall report
+                 (format "Permission mode: %s.  %s" (or current "unknown")
+                         emacs-os-commander--mode-not-settable)
+                 nil)
+      (let* ((mode (or mode (emacs-os-commander--pick-mode choices)))
+             (bypass (emacs-os-commander--bypass-mode-p mode))
+             (as-user (or bypass (emacs-os-commander--as-user-p))))
+        ;; Before the yes: say how to make the token, not ask in vain.
+        (when bypass
+          (emacs-os-commander--token t))
+        (if (and mode (emacs-os-commander--confirm-mode mode))
+            (progn
+              ;; The prompts could have been answered by emacs-os-mcp.
+              (emacs-os-commander--check-owner "set the permission mode")
+              (emacs-os-commander--post-mode mode report as-user))
+          (funcall report "Permission mode unchanged" nil))))))
 
 (defun emacs-os-commander--refresh-mode ()
   "Learn the orchestrator's permission mode for the header, quietly.
-Only with a delegate token; a failure leaves the mode unknown."
-  (when (emacs-os-commander--user-token-p)
-    (let ((buffer (current-buffer))
-          (target (emacs-os-commander--target)))
-      (ignore-errors
-        (emacs-os-commander--request
-         "GET" (emacs-os-commander--mode-path) nil
-         (lambda (status json)
-           (when (and (eql status 200) (buffer-live-p buffer))
-             (with-current-buffer buffer
-               ;; Not about the conversation named since /resume or /new.
-               (when (equal target (emacs-os-commander--target))
-                 (emacs-os-commander--set-mode-info (alist-get 'mode json))))))
-         t)))))
+It asks with the agent token, or with the delegate token for a picked
+conversation; a failure leaves the mode unknown."
+  (let ((buffer (current-buffer))
+        (target (emacs-os-commander--target)))
+    (ignore-errors
+      (emacs-os-commander--request
+       "GET" (emacs-os-commander--mode-path) nil
+       (lambda (status json)
+         (when (and (eql status 200) (buffer-live-p buffer))
+           (with-current-buffer buffer
+             ;; Not about the conversation named since /resume or /new.
+             (when (equal target (emacs-os-commander--target))
+               (emacs-os-commander--set-mode-info (alist-get 'mode json))))))
+       (emacs-os-commander--as-user-p)))))
 
 ;;;###autoload
 (defun emacs-os-commander-set-mode (&optional mode)
@@ -2858,9 +3068,11 @@ Only with a delegate token; a failure leaves the mode unknown."
 Interactively, pick it with completion from the driver's modes.  A
 mode that may let the orchestrator act without asking
 \(bypassPermissions, auto, any not in `emacs-os-commander--asking-modes')
-is confirmed first.  This needs the delegate token, see
-`emacs-os-commander-user-token-login'.  Refused while an emacs-os-mcp
-tool call drives Emacs: only you set it."
+is confirmed first and needs the delegate token, see
+`emacs-os-commander-user-token-login'.  When Workbench cannot set the
+driver's mode (Claude Code's), it says to press Shift+Tab in its
+terminal.  Refused while an emacs-os-mcp tool call drives Emacs: only
+you set it."
   (interactive)
   (with-current-buffer (emacs-os-commander-buffer)
     (emacs-os-commander--change-mode mode
@@ -2930,15 +3142,16 @@ its receipt."
 (defun emacs-os-commander--conversations ()
   "Return (THREADS . ROWS): this directory's conversations, recent rows.
 Both come from the chat's state, read with the delegate token: an agent
-token's view has no `threads'.  Signal a `user-error' when there is
-nothing to pick from."
+token's view has no `threads', and Workbench lists them only while two
+or more conversations can take a message, or one runs headless.
+Signal a `user-error' when there is nothing to pick from."
   (pcase-let ((`(,status . ,json)
                (emacs-os-commander--request-now "/api/v1/state" t)))
     (unless (eql status 200)
       (user-error "%s" (emacs-os-commander--error-text status json t)))
     (let ((all (alist-get 'threads json)))
       (unless all
-        (user-error "Workbench lists no conversations to switch to: it does while two or more can take a message"))
+        (user-error "Workbench lists no other conversation to switch to: it lists them while two or more can take a message, or one runs headless"))
       (let ((here (seq-filter #'emacs-os-commander--here-p all)))
         (unless here
           (user-error "No conversation in %s to switch to"
@@ -3044,7 +3257,8 @@ Workbench gives it."
                   (concat "/api/v1/thread/state?thread=" (url-hexify-string id))
                   t)))
       (cond
-       ((emacs-os-commander--gone-thread-p status json)
+       ((or (emacs-os-commander--gone-thread-p status json)
+            (equal (alist-get 'code json) "no_thread"))
         (user-error "Conversation %s is gone" title))
        ((not (or (eql status 200)
                  (emacs-os-commander--old-workbench-p status json t)))
@@ -3115,9 +3329,13 @@ lines to the one picked go with the delegate token, as yours."
     ""))
 
 (defun emacs-os-commander--away-error (status json)
-  "Return a line describing a failed away request with STATUS and JSON."
+  "Return a line describing a failed away request with STATUS and JSON.
+A Workbench without away refuses any body but {} with 400 \"active is
+{}\": it never marks anyone away from it."
   (cond
    ((emacs-os-commander--old-workbench-p status json t)
+    "This Workbench cannot mark you away or back yet")
+   ((and (eql status 400) (equal (alist-get 'error json) "active is {}"))
     "This Workbench cannot mark you away or back yet")
    (t (emacs-os-commander--error-text status json t))))
 
@@ -3139,7 +3357,11 @@ line to show and non-nil when it failed."
     (with-current-buffer buffer
       (if (not (eql status 200))
           (funcall report (emacs-os-commander--away-error status json) t)
-        (let ((away (and (alist-get 'away json) t)))
+        ;; Only a Workbench with away answers 200 to {away}: without
+        ;; `away' in the answer, take it as done.
+        (let ((away (if (assq 'away json)
+                        (and (alist-get 'away json) t)
+                      (and want t))))
           (setq emacs-os-commander--away-flag away)
           (force-mode-line-update)
           (funcall report (emacs-os-commander--away-text want away)
@@ -3155,7 +3377,7 @@ while emacs-os-mcp drives Emacs: only you say where you are."
         (progn
           (emacs-os-commander--check-owner "say where you are")
           (emacs-os-commander--request
-           "POST" "/api/v1/away" `((away . ,(if want t :false)))
+           "POST" "/api/v1/active" `((away . ,(if want t :false)))
            (lambda (status json)
              (emacs-os-commander--away-set buffer want status json report))
            t))
@@ -3488,11 +3710,12 @@ The buffer is not visiting a file; \\[write-file] saves it."
     ("/effort" emacs-os-commander--cmd-effort
      "set its effort (low ... max); alone, pick a level" "[LEVEL]")
     ("/mode" emacs-os-commander--cmd-mode
-     "set its permission mode (needs a delegate token); alone, pick one" "[MODE]")
+     "set its permission mode (bypass needs a delegate token); alone, pick one" "[MODE]")
     ("/usage" emacs-os-commander--cmd-usage
      "show how full its context is and how close its rate limits are")
     ("/compact" emacs-os-commander--cmd-compact
-     "compact the orchestrator's context")
+     "compact the orchestrator's context; TEXT says what the summary must keep"
+     "[TEXT]")
     ("/new" emacs-os-commander--cmd-new
      "start a new conversation here; TEXT is its first message (needs a delegate token)"
      "[TEXT]")
@@ -3604,12 +3827,10 @@ A request that cannot be sent (no token) is reported as an error."
     (error (emacs-os-commander--report-note (error-message-string err) t))))
 
 (defun emacs-os-commander--cmd-compact (&optional arg)
-  "Compact the orchestrator's context; report in the buffer.
-ARG must be nil: the chat takes no instructions for a compaction."
-  (if arg
-      (emacs-os-commander--report-note
-       "/compact takes no instructions: send it alone" t)
-    (emacs-os-commander--compact #'emacs-os-commander--report-note)))
+  "Compact the orchestrator's context, keeping what ARG asks for.
+Report in the buffer.  ARG, when non-nil, goes to Workbench as the
+summary's instructions."
+  (emacs-os-commander--compact arg #'emacs-os-commander--report-note))
 
 (defun emacs-os-commander--cmd-usage (&optional _arg)
   "Print how full the orchestrator's context is and its rate limits."
@@ -3648,6 +3869,11 @@ Report in the buffer."
     (quit (emacs-os-commander--report-note "Cancelled" nil))
     (error (emacs-os-commander--report-note (error-message-string err) t))))
 
+(defconst emacs-os-commander--free-text-commands
+  '(emacs-os-commander--cmd-compact emacs-os-commander--cmd-new)
+  "Command functions that get the rest of their line as it was typed.
+The others get its words joined by single spaces.")
+
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
   (let ((text (string-trim input)))
@@ -3656,7 +3882,12 @@ Report in the buffer."
      ((string-prefix-p "/" text)
       (let* ((words (split-string text))
              (cmd (assoc (car words) emacs-os-commander--commands))
-             (arg (and (cdr words) (string-join (cdr words) " "))))
+             (arg (if (memq (nth 1 cmd) emacs-os-commander--free-text-commands)
+                      ;; Free text keeps its layout: lines and spacing.
+                      (let ((rest (string-trim
+                                   (substring text (length (car words))))))
+                        (and (not (string-empty-p rest)) rest))
+                    (and (cdr words) (string-join (cdr words) " ")))))
         (if cmd
             (funcall (nth 1 cmd) arg)
           (emacs-os-commander--note (format "Unknown command %s: /help lists them"
