@@ -81,6 +81,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
 
+To ask about something in Emacs, send it with the request from any buffer: `M-x emacs-os-commander-send-region` (the region, with its file name, its line numbers and a fenced block in the major mode's language), `M-x emacs-os-commander-send-buffer` (the whole buffer, unsaved changes included) and `M-x emacs-os-commander-send-file` (any file, images too, attached as it is). Each asks for the request in the minibuffer (`Ask about region: `), shows the commander and sends it as if you had typed it: a short line such as `Explain this  [region foo.el:12-30]` goes in, enters the history and gets its replies like any other. Text whose request would run past `emacs-os-commander-inline-limit` characters, and every file, goes to Workbench's uploads first (`PUT /api/v1/upload/<id>`) and is attached to the send (its `files`); the orchestrator gets the saved file's path. A file over the Workbench's upload limit is refused before anything is sent, and a Workbench without uploads says so. Recalled from the history, the short line is sent as text alone, without what it was about.
+
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
 ## Options
@@ -97,6 +99,8 @@ The header line follows Workbench's event stream: a green light and the orchestr
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |
+| `emacs-os-commander-inline-limit` | `4000` | Most characters of a request with its text inline; more goes as an attached file (at most 8000 count) |
+| `emacs-os-commander-fence-languages` | elisp, cpp, javascript | A fenced block's language by major mode; other modes are named after themselves |
 
 ## How it works
 
