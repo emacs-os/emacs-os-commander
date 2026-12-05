@@ -756,8 +756,10 @@ Does nothing when its tmux session already runs."
     (if (alist-get 'stopped json)
         "  Interrupted."
       "  Nothing was running."))
-   ;; A Workbench from before the interrupt has no such route.
-   ((and (eql status 404) (null (alist-get 'code json)))
+   ;; A Workbench from before the interrupt has no such route: 404
+   ;; not_found.  The interrupt itself answers no_thread instead.
+   ((and (eql status 404)
+         (member (alist-get 'code json) '(nil "not_found")))
     "  This Workbench cannot interrupt yet; it keeps working and replies still reach the web app.")
    (t (concat "  " (emacs-os-commander--error-text status json)))))
 
