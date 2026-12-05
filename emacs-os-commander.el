@@ -47,6 +47,7 @@
 
 (require 'auth-source)
 (require 'comint)
+(require 'parse-time)
 (require 'subr-x)
 (require 'url)
 (require 'url-http)
@@ -126,6 +127,10 @@ orchestrator how to answer the commander."
   "File the input history is kept in, or nil to keep none."
   :type '(choice file (const nil)))
 
+(defcustom emacs-os-commander-usage-warning-percent 80
+  "Context use, in percent, from which the header line shows it as a warning."
+  :type 'integer)
+
 ;;;; Faces
 
 (defface emacs-os-commander-accent
@@ -193,6 +198,9 @@ it to the conversation it starts; the threads feature's /resume sets it
 too.  While it is set, sends name it instead of the directory and go,
 with their waits, by the delegate token: the agent token may name only
 a conversation its own request opened.")
+(defvar-local emacs-os-commander--usage nil
+  "The orchestrator's usage as last reported: an alist, or nil for none.
+It has the chat's `thread', `context' and `limits'.")
 
 (defconst emacs-os-commander--spinner-frames
   '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
@@ -428,6 +436,7 @@ orchestrator: a way in when the chat is not enough."
      ('idle (propertize "○ nobody listening" 'face 'warning))
      ('down (propertize "✕ chat down" 'face 'emacs-os-commander-error))
      (_ (propertize "… checking" 'face 'emacs-os-commander-dim)))
+   (emacs-os-commander--usage-header)
    (if (> emacs-os-commander--pending 0)
        (propertize (format "   %s thinking%s"
                            (nth emacs-os-commander--spinner-index
@@ -510,19 +519,25 @@ orchestrator: a way in when the chat is not enough."
             ((string-prefix-p "data:" line)
              (setq data (concat (and data (concat data "\n"))
                                 (string-trim-left (substring line 5)))))))
-    (when (and (member type '("state" "patch" "driver")) data)
+    (when (and (member type '("state" "patch" "driver" "usage")) data)
       (let ((json (ignore-errors
                     (json-parse-string data :object-type 'alist
                                        :array-type 'list :null-object nil
                                        :false-object nil))))
         (with-current-buffer buffer
           (cond ((null json))
+                ((equal type "usage")
+                 (emacs-os-commander--set-usage json))
                 ((equal type "driver")
                  (emacs-os-commander--set-driver-info
                   (or (alist-get 'driver json) json)))
                 ((assq 'listener json)
                  (emacs-os-commander--set-listener
-                  (alist-get 'listener json)))))))))
+                  (alist-get 'listener json))))
+          ;; `state' comes first on every connection: a resync, so the
+          ;; usage events missed while it was down are made up for.
+          (when (equal type "state")
+            (emacs-os-commander--usage-refresh)))))))
 
 (defun emacs-os-commander--set-driver-info (driver)
   "Record DRIVER, the orchestrator's tool, model and effort, and redraw."
@@ -1958,6 +1973,169 @@ lines go to it.  Signal a `user-error' when it cannot start."
        (emacs-os-commander--report-note (error-message-string err) t)
        (emacs-os-commander--finish buffer generation)))))
 
+;;;; Usage
+
+;; How full the orchestrator's context is and how close its rate limits
+;; are: `GET /api/v1/usage', and a `usage' event on the stream after
+;; each turn, both {thread, context: {used, limit, percent} | null,
+;; limits: [{name, percent, resets_at}] | null}.
+
+(defun emacs-os-commander--usage-path ()
+  "Return the chat path of this directory's orchestrator usage."
+  (concat "/api/v1/usage?repo="
+          (url-hexify-string (expand-file-name emacs-os-commander-directory))))
+
+(defun emacs-os-commander--same-repo-p (repo)
+  "Return t if REPO names `emacs-os-commander-directory'."
+  (string= (directory-file-name (expand-file-name repo))
+           (directory-file-name (expand-file-name emacs-os-commander-directory))))
+
+(defun emacs-os-commander--set-usage (usage)
+  "Record USAGE, the chat's usage object, and redraw the header line.
+An object whose `repo' names another project is ignored."
+  (let ((repo (alist-get 'repo usage)))
+    (unless (and (stringp repo) (not (emacs-os-commander--same-repo-p repo)))
+      (setq emacs-os-commander--usage usage)
+      (force-mode-line-update))))
+
+(defun emacs-os-commander--usage-tokens (n)
+  "Return the token count N in short: 950, 1.5k, 124k, 1M."
+  (let ((short (lambda (value unit)
+                 (concat (string-remove-suffix ".0" (format "%.1f" value)) unit))))
+    (cond ((< n 1000) (format "%d" n))
+          ((< n 10000) (funcall short (/ n 1000.0) "k"))
+          ((< n 1000000) (format "%dk" (round n 1000)))
+          (t (funcall short (/ n 1000000.0) "M")))))
+
+(defun emacs-os-commander--context-percent (context)
+  "Return the percent of the context window CONTEXT uses, or nil.
+It is CONTEXT's `percent', or else `used' over `limit'."
+  (let ((percent (alist-get 'percent context))
+        (used (alist-get 'used context))
+        (limit (alist-get 'limit context)))
+    (cond ((numberp percent) (round percent))
+          ((and (numberp used) (numberp limit) (> limit 0))
+           (round (* 100.0 used) limit)))))
+
+(defun emacs-os-commander--context-text (context)
+  "Return a phrase about CONTEXT, the usage's context object or nil."
+  (let ((percent (emacs-os-commander--context-percent context))
+        (used (alist-get 'used context))
+        (limit (alist-get 'limit context)))
+    (cond ((and percent (numberp used) (numberp limit))
+           (format "Context %d%% (%s of %s)" percent
+                   (emacs-os-commander--usage-tokens used)
+                   (emacs-os-commander--usage-tokens limit)))
+          (percent (format "Context %d%%" percent))
+          ((numberp used)
+           (format "Context %s used" (emacs-os-commander--usage-tokens used)))
+          (t "Context not reported"))))
+
+(defun emacs-os-commander--parse-time (value)
+  "Return VALUE, epoch seconds or an ISO 8601 string, as a time, or nil.
+A number past 1e11 is taken as milliseconds; an ISO 8601 time without
+a zone is local time."
+  (cond ((numberp value) (if (> value 1e11) (/ value 1000.0) value))
+        ((not (stringp value)) nil)
+        ((string-match-p "\\`[0-9]+\\(?:\\.[0-9]+\\)?\\'" value)
+         (emacs-os-commander--parse-time (string-to-number value)))
+        (t (ignore-errors (parse-iso8601-time-string value)))))
+
+(defun emacs-os-commander--format-reset (value)
+  "Return VALUE, a limit's `resets_at', as a local time to show.
+Today's is a time of day, this week's has the weekday, a later one
+the date.  A VALUE that is not a time is shown as it is."
+  (let ((time (emacs-os-commander--parse-time value))
+        (now (current-time)))
+    (if (not time)
+        (format "%s" value)
+      (format-time-string
+       (cond ((equal (format-time-string "%F" time) (format-time-string "%F" now))
+              "%H:%M")
+             ((time-less-p time (time-add now (* 6 86400))) "%a %H:%M")
+             (t "%b %-d %H:%M"))
+       time))))
+
+(defun emacs-os-commander--limit-text (limit)
+  "Return a phrase about LIMIT, one of the usage's rate limits."
+  (let ((name (or (alist-get 'name limit) "limit"))
+        (percent (alist-get 'percent limit))
+        (resets (alist-get 'resets_at limit)))
+    (concat (if (numberp percent)
+                (format "%s %d%%" name (round percent))
+              (format "%s not reported" name))
+            (if resets
+                (format " (resets %s)" (emacs-os-commander--format-reset resets))
+              ""))))
+
+(defun emacs-os-commander--usage-text (usage)
+  "Return the line that shows USAGE, the chat's usage object."
+  (string-join
+   (cons (emacs-os-commander--context-text (alist-get 'context usage))
+         (or (mapcar #'emacs-os-commander--limit-text (alist-get 'limits usage))
+             '("limits not reported")))
+   " · "))
+
+(defun emacs-os-commander--usage-header ()
+  "Return the header line's context part, or \"\" when it is not known."
+  (let ((percent (emacs-os-commander--context-percent
+                  (alist-get 'context emacs-os-commander--usage))))
+    (if (not percent)
+        ""
+      (propertize (format "   ctx %d%%" percent)
+                  'face (if (>= percent emacs-os-commander-usage-warning-percent)
+                            'warning
+                          'emacs-os-commander-dim)
+                  'help-echo (emacs-os-commander--usage-text
+                              emacs-os-commander--usage)))))
+
+(defun emacs-os-commander--usage-error (status json)
+  "Return a line describing a failed usage request with STATUS and JSON."
+  (if (emacs-os-commander--old-workbench-p status json)
+      "This Workbench cannot report usage yet"
+    (emacs-os-commander--error-text status json)))
+
+(defun emacs-os-commander--fetch-usage (callback)
+  "Ask the chat for the orchestrator's usage, then call CALLBACK.
+CALLBACK is called in the commander buffer with STATUS and JSON, after
+a usage answered is recorded.  A request that cannot be sent (no token)
+signals its error."
+  (let ((buffer (current-buffer)))
+    (emacs-os-commander--request
+     "GET" (emacs-os-commander--usage-path) nil
+     (lambda (status json)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (when (eql status 200)
+             (emacs-os-commander--set-usage json))
+           (funcall callback status json)))))))
+
+(defun emacs-os-commander--usage-refresh ()
+  "Bring the header line's usage up to date, quietly.
+A Workbench without usage, or a failed request, changes nothing."
+  (ignore-errors (emacs-os-commander--fetch-usage #'ignore)))
+
+(defun emacs-os-commander--show-usage (report)
+  "Ask the chat for the orchestrator's usage and show it with REPORT.
+REPORT is called in the commander buffer with a line and non-nil when
+it failed."
+  (condition-case err
+      (emacs-os-commander--fetch-usage
+       (lambda (status json)
+         (if (eql status 200)
+             (funcall report (emacs-os-commander--usage-text json) nil)
+           (funcall report (emacs-os-commander--usage-error status json) t))))
+    (error (funcall report (error-message-string err) t))))
+
+;;;###autoload
+(defun emacs-os-commander-usage ()
+  "Show how full the orchestrator's context is and its rate limits.
+The answer comes in the echo area; the header line of the commander
+shows the context's share from then on, kept current after each turn."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--show-usage #'emacs-os-commander--report-message)))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -1976,6 +2154,8 @@ lines go to it.  Signal a `user-error' when it cannot start."
      "start a new conversation here; TEXT is its first message" "[TEXT]")
     ("/compact" emacs-os-commander--cmd-compact
      "compact the orchestrator's context")
+    ("/usage" emacs-os-commander--cmd-usage
+     "show how full its context is and how close its rate limits are")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
@@ -2070,6 +2250,10 @@ ARG must be nil: the chat takes no instructions for a compaction."
       (emacs-os-commander--report-note
        "/compact takes no instructions: send it alone" t)
     (emacs-os-commander--compact #'emacs-os-commander--report-note)))
+
+(defun emacs-os-commander--cmd-usage (&optional _arg)
+  "Print how full the orchestrator's context is and its rate limits."
+  (emacs-os-commander--show-usage #'emacs-os-commander--report-note))
 
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."

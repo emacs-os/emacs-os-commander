@@ -76,6 +76,7 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/answer` | Answer the orchestrator's question or permission prompt (`C-c C-a`; needs a delegate token) |
 | `/new TEXT` | Start a new conversation in this directory with `TEXT` as its first message; `/new` alone asks for it |
 | `/compact` | Compact the orchestrator's context |
+| `/usage` | Show how full the orchestrator's context is and how close its rate limits are |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
@@ -115,6 +116,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 | `emacs-os-commander-notify` | `mode-line` | How to tell of replies while the commander is hidden: `mode-line`, `desktop`, `both` or `nil` |
 | `emacs-os-commander-inline-limit` | `4000` | Most characters of a request with its text inline; more goes as an attached file (at most 8000 count) |
 | `emacs-os-commander-fence-languages` | elisp, cpp, javascript | A fenced block's language by major mode; other modes are named after themselves |
+| `emacs-os-commander-usage-warning-percent` | `80` | Context use, in percent, the header line shows as a warning |
 
 ## How it works
 
