@@ -41,7 +41,7 @@ Leave out the `initial-buffer-choice` line if you would rather open it with `M-x
 
 To show or hide it with one key from anywhere, bind `emacs-os-commander-toggle`, for example with `:bind ("<f12>" . emacs-os-commander-toggle)`. It shows the commander, hides it again when it is the selected window, and selects it when it is already in another window.
 
-For a Quake-style console, bind `emacs-os-commander-drop-down` too: it slides the commander down as a strip across the top of the frame (`emacs-os-commander-drop-down-height`, 40% by default) and back up again, with the same rules. Quake used the backtick key; in Emacs a bare `` ` `` bound to it no longer types a backtick, so either pick a modifier (`` C-` ``) or keep a way to type one, such as a command that inserts it with a prefix argument.
+For a Quake-style console, bind `emacs-os-commander-drop-down` too: it slides the commander down over the top of the frame (`emacs-os-commander-drop-down-height`, 40% by default) and back up again, with the same rules. On a graphical display it is a child frame laid over your windows, without a mode line, so their layout never changes, and it slides in `emacs-os-commander-drop-down-duration` seconds (0.15; 0 for none); when it goes, the focus goes back where it was. On a text terminal it is a side window across the top. Quake used the backtick key; in Emacs a bare `` ` `` bound to it no longer types a backtick, so either pick a modifier (`` C-` ``) or keep a way to type one, such as a command that inserts it with a prefix argument.
 
 ## Setup
 
@@ -131,7 +131,7 @@ From any buffer, with `M-x`:
 | Command | Does |
 |---------|------|
 | `emacs-os-commander-toggle` | Show the commander, or hide it (bind it to a key, say F12) |
-| `emacs-os-commander-drop-down` | Drop the commander down from the top of the frame, or put it away (a Quake-style console) |
+| `emacs-os-commander-drop-down` | Slide the commander down over the top of the frame, or away (a Quake-style console) |
 | `emacs-os-commander-send-region`, `-send-buffer`, `-send-file` | Ask the orchestrator about the region, the buffer or a file |
 | `emacs-os-commander-answer` | `/answer` |
 | `emacs-os-commander-set-model`, `-set-effort`, `-set-mode` | `/model`, `/effort`, `/mode` |
@@ -192,6 +192,7 @@ While the commander is hidden (say with `emacs-os-commander-toggle` on F12), rep
 | `emacs-os-commander-prompt` | `"λ "` | The prompt |
 | `emacs-os-commander-transcript-directory` | `"~/"` | Where `/save` puts transcripts |
 | `emacs-os-commander-drop-down-height` | `0.4` | Height of the drop-down: a fraction of the frame, or lines |
+| `emacs-os-commander-drop-down-duration` | `0.15` | Seconds the drop-down takes to slide; `0` for no animation |
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |

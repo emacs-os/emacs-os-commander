@@ -156,6 +156,10 @@ A float is a fraction of the frame's height, an integer a number of lines."
   :type '(choice (float :tag "Fraction of the frame")
                  (integer :tag "Lines")))
 
+(defcustom emacs-os-commander-drop-down-duration 0.15
+  "Seconds the drop-down takes to slide down or up; 0 means at once."
+  :type 'number)
+
 ;;;; Faces
 
 (defface emacs-os-commander-accent
@@ -4194,16 +4198,132 @@ If the commander is in another window, select that window."
           (window (select-window window))
           (t (emacs-os-commander)))))
 
-;;;###autoload
-(defun emacs-os-commander-drop-down ()
-  "Drop the emacs-os commander down from the top of the frame, or put it away.
-Like a Quake console: it slides in as a side window across the top of
-the frame, `emacs-os-commander-drop-down-height' tall, and away again
-when it is the selected window.  If it is in another window, select
-that window."
-  (interactive)
-  (let* ((buffer (emacs-os-commander-buffer))
-         (window (get-buffer-window buffer)))
+;;;; The drop-down
+
+;; A Quake-style console.  On a graphical display the commander slides
+;; down in a child frame laid over the top of the frame, with no mode
+;; line, and slides back up; the windows under it keep their layout.  On
+;; a text terminal it is a side window across the top instead.
+
+(defvar emacs-os-commander--drop-frame nil
+  "The child frame `emacs-os-commander-drop-down' shows the commander in.")
+
+(defvar emacs-os-commander--drop-timer nil
+  "Timer of the drop-down's slide in progress, or nil.")
+
+(defun emacs-os-commander--root-frame ()
+  "Return the selected frame, or the frame it is a child frame of."
+  (let ((frame (selected-frame)))
+    (while (frame-parent frame)
+      (setq frame (frame-parent frame)))
+    frame))
+
+(defun emacs-os-commander--drop-height (parent)
+  "Return the drop-down's height in pixels over frame PARENT."
+  (let ((height emacs-os-commander-drop-down-height))
+    (if (floatp height)
+        (round (* height (frame-native-height parent)))
+      (* height (frame-char-height parent)))))
+
+(defun emacs-os-commander--drop-make (parent buffer)
+  "Make the drop-down's child frame of PARENT, showing BUFFER."
+  (let* ((frame (make-frame
+                 `((parent-frame . ,parent)
+                   (minibuffer . ,(minibuffer-window parent))
+                   (name . "emacs-os commander")
+                   (visibility . nil)
+                   (undecorated . t)
+                   (unsplittable . t)
+                   (no-other-frame . t)
+                   (skip-taskbar . t)
+                   (desktop-dont-save . t)
+                   (menu-bar-lines . 0)
+                   (tool-bar-lines . 0)
+                   (tab-bar-lines . 0)
+                   (vertical-scroll-bars . nil)
+                   (horizontal-scroll-bars . nil)
+                   (internal-border-width . 0)
+                   (child-frame-border-width . 1))))
+         (window (frame-root-window frame)))
+    (set-window-buffer window buffer)
+    (set-window-dedicated-p window t)
+    (set-window-parameter window 'mode-line-format 'none)
+    frame))
+
+(defun emacs-os-commander--drop-fit (frame parent)
+  "Make FRAME as wide as frame PARENT and the drop-down's height tall."
+  (let ((frame-resize-pixelwise t)
+        (extra-width (- (frame-native-width frame) (frame-text-width frame)))
+        (extra-height (- (frame-native-height frame)
+                         (frame-text-height frame))))
+    (set-frame-size frame
+                    (max 1 (- (frame-native-width parent) extra-width))
+                    (max 1 (- (emacs-os-commander--drop-height parent)
+                              extra-height))
+                    t)))
+
+(defun emacs-os-commander--drop-move (frame top)
+  "Put FRAME's top edge TOP pixels below its parent's top edge."
+  (modify-frame-parameters frame `((left . 0) (top . (+ ,top)))))
+
+(defun emacs-os-commander--drop-top (frame)
+  "Return FRAME's top edge, in pixels below its parent's top edge."
+  (cdr (frame-position frame)))
+
+(defun emacs-os-commander--drop-slide (frame to &optional then)
+  "Slide FRAME's top edge to TO pixels, then call THEN with no arguments.
+It takes `emacs-os-commander-drop-down-duration' seconds, easing out."
+  (when (timerp emacs-os-commander--drop-timer)
+    (cancel-timer emacs-os-commander--drop-timer)
+    (setq emacs-os-commander--drop-timer nil))
+  (let ((from (emacs-os-commander--drop-top frame))
+        (duration emacs-os-commander-drop-down-duration)
+        (start (float-time)))
+    (if (or (<= duration 0) (= from to))
+        (progn (emacs-os-commander--drop-move frame to)
+               (when then (funcall then)))
+      (setq emacs-os-commander--drop-timer
+            (run-with-timer
+             0 (/ 1.0 60)
+             (lambda ()
+               (let* ((done (min 1.0 (/ (- (float-time) start) duration)))
+                      (eased (- 1 (expt (- 1 done) 3))))
+                 (when (frame-live-p frame)
+                   (emacs-os-commander--drop-move
+                    frame (round (+ from (* eased (- to from))))))
+                 (when (or (>= done 1.0) (not (frame-live-p frame)))
+                   (cancel-timer emacs-os-commander--drop-timer)
+                   (setq emacs-os-commander--drop-timer nil)
+                   (when (and then (frame-live-p frame))
+                     (funcall then))))))))))
+
+(defun emacs-os-commander--drop-show (buffer)
+  "Slide the drop-down showing BUFFER in over the selected frame."
+  (let* ((parent (emacs-os-commander--root-frame))
+         (frame emacs-os-commander--drop-frame))
+    (unless (and (frame-live-p frame) (eq (frame-parent frame) parent))
+      (when (frame-live-p frame)
+        (delete-frame frame))
+      (setq frame (emacs-os-commander--drop-make parent buffer)
+            emacs-os-commander--drop-frame frame))
+    (emacs-os-commander--drop-fit frame parent)
+    (unless (frame-visible-p frame)
+      (emacs-os-commander--drop-move frame (- (frame-outer-height frame)))
+      (make-frame-visible frame))
+    (select-frame-set-input-focus frame)
+    (emacs-os-commander--seen (frame-root-window frame))
+    (emacs-os-commander--drop-slide frame 0)))
+
+(defun emacs-os-commander--drop-hide (frame)
+  "Give the focus back to FRAME's parent and slide FRAME away."
+  (select-frame-set-input-focus (frame-parent frame))
+  (emacs-os-commander--drop-slide frame (- (frame-outer-height frame))
+                                  (lambda () (make-frame-invisible frame))))
+
+(defun emacs-os-commander--drop-side-window (buffer)
+  "Show BUFFER in a side window across the top, or put it away.
+The drop-down on a text terminal, where it cannot overlay."
+  (let ((window (get-buffer-window buffer)))
     (cond ((not (eq window (selected-window)))
            (select-window
             (or window
@@ -4214,6 +4334,22 @@ that window."
                    (preserve-size . (nil . t)))))))
           ((window-parameter window 'window-side) (delete-window window))
           (t (quit-window)))))
+
+;;;###autoload
+(defun emacs-os-commander-drop-down ()
+  "Drop the emacs-os commander down over the top of the frame, or put it away.
+Like a Quake console: it slides down over the windows, without a mode
+line, `emacs-os-commander-drop-down-height' tall, and back up when it
+is selected; the focus goes back where it was.  On a text terminal it
+is a side window across the top instead."
+  (interactive)
+  (let ((buffer (emacs-os-commander-buffer))
+        (frame emacs-os-commander--drop-frame))
+    (cond ((not (display-graphic-p))
+           (emacs-os-commander--drop-side-window buffer))
+          ((and (frame-live-p frame) (eq frame (selected-frame)))
+           (emacs-os-commander--drop-hide frame))
+          (t (emacs-os-commander--drop-show buffer)))))
 
 (provide 'emacs-os-commander)
 ;;; emacs-os-commander.el ends here
