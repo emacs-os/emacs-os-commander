@@ -31,8 +31,9 @@
 ;;   machine localhost port 8090 login emacs-os-commander password wba-...
 ;;
 ;; The header line follows the chat's event stream, so it shows the
-;; orchestrator coming and going as it happens, and ends with the tmux
-;; command that attaches to the orchestrator's session.
+;; orchestrator coming and going as it happens and, while a reply is
+;; pending, what it is doing; it ends with the tmux command that
+;; attaches to the orchestrator's session.
 ;;
 ;; Lines starting with "/" are the commander's own: /help lists
 ;; them.  `emacs-os-commander-start-orchestrator' (or /start) launches the
@@ -421,37 +422,52 @@ for what Workbench keeps from agent tokens."
   "Return the shell command that attaches to the orchestrator's session."
   (format "tmux attach -t %s" emacs-os-commander-tmux-session))
 
+(defun emacs-os-commander--pending-label (room)
+  "Return the spinner and what the orchestrator is doing, in ROOM columns.
+Empty while no reply is pending.  The activity replaces \"thinking\"
+when there is one and it fits; see `emacs-os-commander--activity-text'."
+  (if (= emacs-os-commander--pending 0)
+      ""
+    (let* ((head (format "   %s " (nth emacs-os-commander--spinner-index
+                                       emacs-os-commander--spinner-frames)))
+           (count (if (> emacs-os-commander--pending 1)
+                      (format " (%d)" emacs-os-commander--pending)
+                    ""))
+           (activity (emacs-os-commander--activity-text
+                      (- room (string-width head) (string-width count)))))
+      (concat (propertize head 'face 'emacs-os-commander-accent)
+              (or activity (propertize "thinking" 'face 'emacs-os-commander-accent))
+              (propertize count 'face 'emacs-os-commander-accent)))))
+
 (defun emacs-os-commander--header ()
   "Return the header line of the commander.
 It ends, flush right, with the tmux command that attaches to the
 orchestrator: a way in when the chat is not enough."
-  (concat
-   (propertize " ◆ emacs-os " 'face 'emacs-os-commander-accent)
-   (propertize "commander  " 'face 'emacs-os-commander-dim)
-   (pcase emacs-os-commander--health
-     ('listening
-      (concat (propertize "● " 'face 'emacs-os-commander-ok)
-              (emacs-os-commander--driver-label
-               (alist-get 'driver emacs-os-commander--listener))))
-     ('idle (propertize "○ nobody listening" 'face 'warning))
-     ('down (propertize "✕ chat down" 'face 'emacs-os-commander-error))
-     (_ (propertize "… checking" 'face 'emacs-os-commander-dim)))
-   (emacs-os-commander--usage-header)
-   (if (> emacs-os-commander--pending 0)
-       (propertize (format "   %s thinking%s"
-                           (nth emacs-os-commander--spinner-index
-                                emacs-os-commander--spinner-frames)
-                           (if (> emacs-os-commander--pending 1)
-                               (format " (%d)" emacs-os-commander--pending)
-                             ""))
-                   'face 'emacs-os-commander-accent)
-     "")
-   (emacs-os-commander--asks-header)
-   (let ((attach (emacs-os-commander--attach-command)))
-     (concat (propertize " " 'display
-                         `(space :align-to (- right ,(1+ (string-width attach)))))
-             (propertize attach 'face 'emacs-os-commander-dim
-                         'help-echo "Attach to the orchestrator's tmux session")))))
+  (let* ((left
+          (concat
+           (propertize " ◆ emacs-os " 'face 'emacs-os-commander-accent)
+           (propertize "commander  " 'face 'emacs-os-commander-dim)
+           (pcase emacs-os-commander--health
+             ('listening
+              (concat (propertize "● " 'face 'emacs-os-commander-ok)
+                      (emacs-os-commander--driver-label
+                       (alist-get 'driver emacs-os-commander--listener))))
+             ('idle (propertize "○ nobody listening" 'face 'warning))
+             ('down (propertize "✕ chat down" 'face 'emacs-os-commander-error))
+             (_ (propertize "… checking" 'face 'emacs-os-commander-dim)))))
+         (attach (emacs-os-commander--attach-command))
+         ;; During redisplay the selected window is the one drawn.
+         (room (- (window-total-width) (string-width left)
+                  (string-width attach) 2)))
+    (concat
+     left
+     (emacs-os-commander--usage-header)
+     (emacs-os-commander--pending-label room)
+     (emacs-os-commander--asks-header)
+     (propertize " " 'display
+                 `(space :align-to (- right ,(1+ (string-width attach)))))
+     (propertize attach 'face 'emacs-os-commander-dim
+                 'help-echo "Attach to the orchestrator's tmux session"))))
 
 (defun emacs-os-commander--spin (buffer)
   "Advance the spinner of BUFFER and redraw its header line."
@@ -473,6 +489,9 @@ orchestrator: a way in when the chat is not enough."
    ((and (= emacs-os-commander--pending 0) emacs-os-commander--spinner-timer)
     (cancel-timer emacs-os-commander--spinner-timer)
     (setq emacs-os-commander--spinner-timer nil)))
+  ;; Answered, cancelled or interrupted: what it was doing is over.
+  (when (= emacs-os-commander--pending 0)
+    (emacs-os-commander--activity-clear))
   (force-mode-line-update))
 
 (defun emacs-os-commander--refresh-health (&optional callback)
@@ -519,15 +538,18 @@ orchestrator: a way in when the chat is not enough."
             ((string-prefix-p "data:" line)
              (setq data (concat (and data (concat data "\n"))
                                 (string-trim-left (substring line 5)))))))
-    (when (and (member type '("state" "patch" "driver" "usage")) data)
+    (when (and (member type '("state" "patch" "driver" "usage" "activity"))
+               data)
       (let ((json (ignore-errors
                     (json-parse-string data :object-type 'alist
                                        :array-type 'list :null-object nil
                                        :false-object nil))))
         (with-current-buffer buffer
-          (cond ((null json))
+          (cond ((not (consp json)))
                 ((equal type "usage")
                  (emacs-os-commander--set-usage json))
+                ((equal type "activity")
+                 (emacs-os-commander--activity-event json))
                 ((equal type "driver")
                  (emacs-os-commander--set-driver-info
                   (or (alist-get 'driver json) json)))
@@ -692,6 +714,7 @@ GENERATION, STARTED, ANSWERED and AS-USER are as for
            (t
             (setq emacs-os-commander--listener listener
                   emacs-os-commander--health (if listener 'listening 'idle))
+            (emacs-os-commander--activity-note-answer json)
             (dolist (reply replies)
               (emacs-os-commander--print-reply reply started))
             (let ((last (alist-get 'id (car (last replies))))
@@ -745,6 +768,7 @@ token; else to this directory's conversation."
                       'emacs-os-commander-error)
                      (emacs-os-commander--finish buffer generation))
                  (emacs-os-commander--set-listener (alist-get 'listener json))
+                 (emacs-os-commander--activity-note-answer json)
                  (emacs-os-commander--wait buffer generation
                                        (alist-get 'id (alist-get 'message json))
                                        started nil as-user)))))
@@ -2135,6 +2159,160 @@ shows the context's share from then on, kept current after each turn."
   (interactive)
   (with-current-buffer (emacs-os-commander-buffer)
     (emacs-os-commander--show-usage #'emacs-os-commander--report-message)))
+
+;;;; What the orchestrator is doing
+
+;; While a reply is pending the header shows what the orchestrator is
+;; doing, after the spinner.  An agent token's view carries three
+;; sources, all of them pushed or already answered, so nothing here asks:
+;;
+;; - the listener's `waiting' fact, {kind, tool, since, what?}, a dialog
+;;   up in its terminal, in the stream's state and patch events and in
+;;   each long poll's `listener' (only when the listener works in this
+;;   directory: another project's dialog is not this conversation's);
+;; - an `activity' event on the stream, {thread, line, tool?, since},
+;;   an empty line meaning the turn ended (proposed to Workbench; a
+;;   Workbench without it never sends one);
+;; - `thread_state' on the send's and the long polls' answers, {state,
+;;   since, tasks: [{name, phase}]}, for a conversation Workbench runs.
+;;
+;; A dialog beats the activity line, which beats the conversation's
+;; state, as in Workbench's own state line (waiting beats working).
+
+(defconst emacs-os-commander--activity-min-width 12
+  "Fewest columns worth showing the activity in; with less, \"thinking\".")
+
+(defconst emacs-os-commander--waiting-words
+  '(("permission" . "a permission for %s")
+    ("question" . "a question")
+    ("plan" . "a plan to approve")
+    ("elicitation" . "a form from %s")
+    ("consent" . "a yes for %s"))
+  "What the orchestrator waits on, by the `kind' of its `waiting' fact.
+A %s is replaced by the fact's `tool'.  The words are Workbench's.")
+
+(defvar-local emacs-os-commander--activity nil
+  "The last `activity' event of this reply's turn: an alist, or nil.")
+
+(defvar-local emacs-os-commander--thread nil
+  "Id of the conversation the pending request went to, or nil.")
+
+(defvar-local emacs-os-commander--thread-state nil
+  "The last `thread_state' the chat answered for that conversation, or nil.")
+
+(defun emacs-os-commander--activity-clear ()
+  "Forget what the orchestrator was doing: no reply is pending."
+  (setq emacs-os-commander--activity nil
+        emacs-os-commander--thread nil
+        emacs-os-commander--thread-state nil))
+
+(defun emacs-os-commander--activity-event (json)
+  "Record JSON, the data of an `activity' event, while a reply is pending.
+An event for another conversation is ignored; an empty `line' means the
+turn ended."
+  (let ((thread (alist-get 'thread json))
+        (line (alist-get 'line json)))
+    (when (and (> emacs-os-commander--pending 0)
+               (or (null thread) (null emacs-os-commander--thread)
+                   (equal thread emacs-os-commander--thread)))
+      (setq emacs-os-commander--activity
+            (unless (equal line "") json))
+      (force-mode-line-update))))
+
+(defun emacs-os-commander--activity-note-answer (json)
+  "Record the conversation and its state from JSON, a send's or a wait's."
+  (when (> emacs-os-commander--pending 0)
+    (let ((state (alist-get 'thread_state json)))
+      (when (consp state)
+        (setq emacs-os-commander--thread-state state))
+      (when-let* ((thread (or (alist-get 'thread json)
+                              (alist-get 'thread state))))
+        (when (stringp thread)
+          (setq emacs-os-commander--thread thread))))
+    (force-mode-line-update)))
+
+(defun emacs-os-commander--listener-here-p ()
+  "Return t if the listener works in `emacs-os-commander-directory'."
+  (let ((cwd (alist-get 'cwd emacs-os-commander--listener)))
+    (and (stringp cwd)
+         (string-prefix-p
+          (file-name-as-directory (expand-file-name emacs-os-commander-directory))
+          (file-name-as-directory (expand-file-name cwd)))
+         t)))
+
+(defun emacs-os-commander--elapsed (since)
+  "Return how long ago SINCE, seconds since the epoch, was: \"12s\", \"3m\".
+Return nil when SINCE is not a time in the last day."
+  (when (numberp since)
+    (let ((ago (- (float-time) since)))
+      (cond ((or (< ago 0) (>= ago 86400)) nil)
+            ((< ago 60) (format "%ds" ago))
+            ((< ago 3600) (format "%dm" (/ ago 60)))
+            (t (format "%dh" (/ ago 3600)))))))
+
+(defun emacs-os-commander--waiting-text (waiting)
+  "Return a line for WAITING, a listener's `waiting' fact, or nil."
+  (when-let* ((words (cdr (assoc (alist-get 'kind waiting)
+                                 emacs-os-commander--waiting-words))))
+    (let ((tool (string-remove-prefix
+                 "mcp:" (format "%s" (or (alist-get 'tool waiting) "a tool"))))
+          (what (alist-get 'what waiting)))
+      (concat "waiting on you: "
+              (if (string-search "%s" words) (format words tool) words)
+              (if (and (stringp what) (not (string-empty-p what)))
+                  (format " (%s)" (string-trim what))
+                "")))))
+
+(defun emacs-os-commander--thread-state-text (state)
+  "Return a line for STATE, a conversation's `thread_state', or nil.
+Nil when it only says the turn runs: the spinner says that already."
+  (let ((running (seq-filter (lambda (task)
+                               (member (alist-get 'phase task) '("running" "testing")))
+                             (alist-get 'tasks state))))
+    (pcase (alist-get 'state state)
+      ("waiting" "waiting on you at the computer")
+      ("terminal" "taken over at the computer")
+      ("interrupted" "cut off by a restart")
+      ("running"
+       (when running
+         (format "%d task%s running: %s" (length running)
+                 (if (cdr running) "s" "")
+                 (mapconcat (lambda (task) (format "%s" (alist-get 'name task)))
+                            running ", ")))))))
+
+(defun emacs-os-commander--activity-line ()
+  "Return (LINE . SINCE): what the orchestrator is doing, or nil."
+  (let ((waiting (and (emacs-os-commander--listener-here-p)
+                      (alist-get 'waiting emacs-os-commander--listener)))
+        (event emacs-os-commander--activity)
+        (state emacs-os-commander--thread-state)
+        line)
+    (cond
+     ((and (consp waiting)
+           (setq line (emacs-os-commander--waiting-text waiting)))
+      (cons line (alist-get 'since waiting)))
+     ((and event
+           (setq line (or (alist-get 'line event) (alist-get 'tool event)))
+           (stringp line) (not (string-blank-p line)))
+      (cons line (alist-get 'since event)))
+     ((and (consp state)
+           (setq line (emacs-os-commander--thread-state-text state)))
+      (cons line (alist-get 'since state))))))
+
+(defun emacs-os-commander--activity-text (room)
+  "Return what the orchestrator is doing, fit to ROOM columns, or nil.
+Nil when there is nothing to show or too little room for it."
+  (when-let* ((activity (emacs-os-commander--activity-line))
+              ((>= room emacs-os-commander--activity-min-width)))
+    (let* ((line (replace-regexp-in-string "[ \t\n\r]+" " "
+                                           (string-trim (car activity))))
+           (elapsed (emacs-os-commander--elapsed (cdr activity)))
+           (tail (if elapsed (concat " · " elapsed) ""))
+           (width (- room (string-width tail))))
+      (when (< width emacs-os-commander--activity-min-width)
+        (setq tail "" width room))
+      (concat (truncate-string-to-width line width nil nil "…")
+              (propertize tail 'face 'emacs-os-commander-dim)))))
 
 ;;;; Commands typed at the prompt
 

@@ -97,6 +97,8 @@ To ask about something in Emacs, send it with the request from any buffer: `M-x 
 
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
+While a reply is pending, the header line says what the orchestrator is doing after the spinner, in place of "thinking", cut to fit the window, with how long it has been at it: `waiting on you: a permission for Bash (make test) · 8s` while a dialog waits in its terminal (the listener's `waiting`, when it works in the commander's directory), the line Workbench's event stream sends as an `activity` event (`editing init-ai.el`, `running tests`; a Workbench that sends none shows "thinking" as before), or the tasks running in a conversation Workbench runs for the commander (`thread_state`). It comes only from the event stream and the replies the commander already waits for, never from extra requests, and clears when the reply finishes, `/cancel` runs or `C-c C-c` interrupts.
+
 ## Options
 
 | Variable | Default | Description |
