@@ -81,6 +81,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
 
+While the commander is hidden (say with `emacs-os-commander-toggle` on F12), replies keep coming. Each reply, error or question the orchestrator waits on you with counts as unseen, and every buffer's mode line shows the count, `◆ 2` (red when an error is among them). Click it, or `M-x emacs-os-commander-show-unseen`, to show the commander; it clears as soon as the commander shows in a window. With `emacs-os-commander-notify` set to `desktop` or `both`, a desktop notification (over D-Bus) says the same, and clicking it shows the commander.
+
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
 ## Options
@@ -97,6 +99,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |
+| `emacs-os-commander-notify` | `mode-line` | How to tell of replies while the commander is hidden: `mode-line`, `desktop`, `both` or `nil` |
 
 ## How it works
 
