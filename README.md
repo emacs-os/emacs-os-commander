@@ -11,7 +11,7 @@ The emacs-os commander is a comint buffer, like `M-x shell`, whose other end is 
 ## Requirements
 
 - Emacs 30.1 or newer
-- [Workbench](https://github.com/a-schaefers/workbench), with its chat running (`wb chat on`, default `http://localhost:8090`)
+- [Workbench](https://github.com/a-schaefers/workbench), with its chat running (`wb server on`, default `http://localhost:8090`)
 - `tmux`, for `/start` and the attach command
 - Recommended: [emacs-os-mcp](https://github.com/emacs-os/emacs-os-mcp), so the orchestrator can drive your Emacs
 
@@ -49,7 +49,7 @@ The orchestrator runs in this package's own directory: its `CLAUDE.md` tells the
 
    ```sh
    dir=~/.emacs.d/elpaca/sources/emacs-os-commander   # the directory in the banner
-   t=$(wb chat token add emacs-os-commander --repo "$dir" | grep -o 'wba-[A-Za-z0-9_-]*' | head -1) \
+   t=$(wb server token add emacs-os-commander --repo "$dir" | grep -o 'wba-[A-Za-z0-9_-]*' | head -1) \
      && [ -n "$t" ] \
      && printf 'machine localhost port 8090 login emacs-os-commander password %s\n' "$t" >> ~/.authinfo \
      && echo saved
@@ -61,36 +61,18 @@ The orchestrator runs in this package's own directory: its `CLAUDE.md` tells the
 
 That's it. The header line shows a green light when the orchestrator listens.
 
-## Usage
+### Optional delegate token
 
-Type a request and press RET. Lines starting with `/` are the commander's own:
+The agent token is the orchestrator's guest: it sends lines, waits for replies, and sees only its own conversation. A few things are yours alone in Workbench, and the commander does them only with a second token, a delegate's (`wbu-...`), which speaks as you:
 
-| Command | Does |
-|---------|------|
-| `/help` | List these commands |
-| `/status` | Check whether the orchestrator listens |
-| `/start` | Launch the orchestrator in tmux |
-| `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
-| `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
-| `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
-| `/answer` | Answer the orchestrator's question or permission prompt (`C-c C-a`; needs a delegate token) |
-| `/new TEXT` | Start a new conversation in this directory with `TEXT` as its first message; `/new` alone asks for it |
-| `/compact` | Compact the orchestrator's context |
-| `/usage` | Show how full the orchestrator's context is and how close its rate limits are |
-| `/mode MODE` | Set its permission mode (`default`, `plan`, `acceptEdits`, `bypassPermissions`); `/mode` alone picks one. Needs a delegate token |
-| `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back |
-| `/away` | Tell Workbench you are away from the computer: its questions and notices go to your phone |
-| `/back` | Tell Workbench you are back at the computer |
-| `/save [FILE]` | Save the conversation to `FILE`: Org when it ends in `.org`, plain text otherwise; `/save` alone writes a dated `.org` file |
-| `/clear` | Clear the buffer |
+- `/answer` (`C-c C-a`): answer the orchestrator's questions and permission prompts
+- `/new` and `/resume`: start a conversation, or switch to another one, and talk to it
+- `/mode`: set the permission mode
+- `/away` and `/back`: say whether you are at the computer
 
-`M-p` / `M-n` walk the input history, which is kept between sessions.
+Without it, those commands say how to make one, and everything else works as before.
 
-`/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's. `M-x emacs-os-commander-set-model` and `M-x emacs-os-commander-set-effort` do the same from anywhere. The header line shows the model and effort in force. With a Workbench from before this, they say so and change nothing.
-
-`/new` starts a fresh conversation in the orchestrator's directory, the web app's New chat (`GET` and `POST /api/v1/thread/new`): Workbench runs it itself, one turn at a time, with no terminal, and the commander prints its replies. The note names the conversation and the command that opens it at your computer; every line you type after that goes to it (`POST /api/v1/send` with its `thread`). Starting a conversation is yours alone in Workbench, so `/new` and the lines sent to it use the optional delegate token (`emacs-os-commander-user-token-login`); without one, `/new` says how to make it. New chat must be on in Workbench's Settings (under Web app), and the directory must be a project Workbench knows (one with a live conversation: `/start`). The driver is Workbench's pick unless `emacs-os-commander-new-driver` names one. With a Workbench from before New chat, `/new` says so.
-
-`/mode` sets the orchestrator's permission mode through Workbench's chat (`GET` and `POST /api/v1/mode`). Typed alone, it picks from the modes the orchestrator's driver has, the current one as the default. `bypassPermissions` (any mode whose name says "bypass") lets the orchestrator act without asking you, so the commander asks yes or no first. `M-x emacs-os-commander-set-mode` does the same from anywhere. The header line shows the mode when it is not `default`. The mode is yours to set, so Workbench keeps it from the commander's agent token: it needs a delegate token, which speaks as you. Make one and save it like the agent token, under the login `emacs-os-commander-as-user` (the option `emacs-os-commander-user-token-login`):
+Make it yourself, in your own terminal: Workbench refuses `--as-user` in a model's shell (the orchestrator's, or any agent's), so no AI can make one for you. This saves it under the login `emacs-os-commander-as-user` (the option `emacs-os-commander-user-token-login`) without showing it:
 
 ```sh
 t=$(wb server token add emacs-os-commander-as-user --as-user | grep -o 'wbu-[A-Za-z0-9_-]*' | head -1) \
@@ -99,37 +81,104 @@ t=$(wb server token add emacs-os-commander-as-user --as-user | grep -o 'wbu-[A-Z
   && echo saved
 ```
 
-Give it only to a client you trust as your own terminal: its words are your yes. Without it, `/mode` says how to make one. With a Workbench from before this, it says so and changes nothing.
+The web app's Connect page makes one too. The line it needs in `~/.authinfo` is:
 
-`C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
+```
+machine localhost port 8090 login emacs-os-commander-as-user password wbu-...
+```
 
-`/answer` (or `C-c C-a`, or `M-x emacs-os-commander-answer` from anywhere) answers the orchestrator's questions and permission prompts as you, so you need not attach to its terminal. Workbench keeps prompts from agent tokens, so this takes a delegate token, which speaks as you: make one with `wb server token add emacs-os-commander-as-user --as-user` and save it in `~/.authinfo` as in Setup, with login `emacs-os-commander-as-user` (`emacs-os-commander-user-token-login`). Workbench lists a prompt only while its web app's Settings, under Web app, has *Answer prompts here* on (`wb server answers on`; workbench 2.6.3 or later). With all that, the commander follows Workbench's state under the delegate token and notes each new prompt of this directory's conversation once, for example `Permission: Bash rm -rf build -- /answer`, with its whole text; the header line counts the ones open. It never opens the minibuffer by itself. `/answer` reads the open prompts (`GET /api/v1/state`), lets you pick one when there are several, and asks: a permission is allowed once or rejected (Workbench leaves Always to the terminal, and a prompt too long to show in full can only be rejected from here); a question offers its options, several where it takes several (comma between), and your own text where it allows it. The answer goes to `POST /api/v1/ask`, which Workbench records as given through the delegate token. A prompt answered meanwhile in the terminal, or one a headless conversation already closed, is refused, and the commander says why. Without a delegate token, when the orchestrator waits on you the commander says so once, with the `tmux attach` command to answer in its terminal.
+What goes with it counts as yours: Workbench records its messages as your own (`via: "emacs-os-commander-as-user"`), the orchestrator treats them as yours, and an answer to a permission prompt is your yes. Give it only to a client you trust as your own terminal. `wb server token revoke emacs-os-commander-as-user` ends it at once. The commander's ordinary lines keep going with the agent token; only the commands above, and the lines sent to a conversation picked with `/new` or `/resume`, use the delegate token.
 
-While the commander is hidden (say with `emacs-os-commander-toggle` on F12), replies keep coming. Each reply, error or question the orchestrator waits on you with counts as unseen, and every buffer's mode line shows the count, `◆ 2` (red when an error is among them). Click it, or `M-x emacs-os-commander-show-unseen`, to show the commander; it clears as soon as the commander shows in a window. With `emacs-os-commander-notify` set to `desktop` or `both`, a desktop notification (over D-Bus) says the same, and clicking it shows the commander.
+## Usage
 
-To ask about something in Emacs, send it with the request from any buffer: `M-x emacs-os-commander-send-region` (the region, with its file name, its line numbers and a fenced block in the major mode's language), `M-x emacs-os-commander-send-buffer` (the whole buffer, unsaved changes included) and `M-x emacs-os-commander-send-file` (any file, images too, attached as it is). Each asks for the request in the minibuffer (`Ask about region: `), shows the commander and sends it as if you had typed it: a short line such as `Explain this  [region foo.el:12-30]` goes in, enters the history and gets its replies like any other. Text whose request would run past `emacs-os-commander-inline-limit` characters, and every file, goes to Workbench's uploads first (`PUT /api/v1/upload/<id>`) and is attached to the send (its `files`); the orchestrator gets the saved file's path. A file over the Workbench's upload limit is refused before anything is sent, and a Workbench without uploads says so. Recalled from the history, the short line is sent as text alone, without what it was about.
+Type a request and press RET. Lines starting with `/` are the commander's own (`/help` lists them in the buffer):
 
-`/compact` asks Workbench's chat to compact the orchestrator's context (`POST /api/v1/compact`), so a long conversation goes on with room to spare. It says `Compacted.` when that is done, `Compacted from the next turn.` when a turn is running and the compaction waits for the next one, and `Nothing to compact.` when there is nothing to shed. `M-x emacs-os-commander-compact` does the same from anywhere, answering in the echo area. With a Workbench from before this, it says so and changes nothing.
+| Command | Does |
+|---------|------|
+| `/help` | List these commands and the keys |
+| `/status` | Check whether the orchestrator listens |
+| `/start` | Launch the orchestrator in tmux |
+| `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
+| `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
+| `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
+| `/mode MODE` | Set its permission mode (`default`, `plan`, `acceptEdits`, `bypassPermissions`); `/mode` alone picks one. Delegate token |
+| `/usage` | Show how full the orchestrator's context is and how close its rate limits are |
+| `/compact` | Compact the orchestrator's context |
+| `/new TEXT` | Start a new conversation in this directory with `TEXT` as its first message; `/new` alone asks for it. Delegate token |
+| `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back. Delegate token |
+| `/answer` | Answer the orchestrator's question or permission prompt. Delegate token |
+| `/away` | Tell Workbench you are away from the computer: its questions and notices go to your phone. Delegate token |
+| `/back` | Tell Workbench you are back at the computer. Delegate token |
+| `/save FILE` | Save the conversation to `FILE`: Org when it ends in `.org`, plain text otherwise; `/save` alone writes a dated `.org` file |
+| `/clear` | Clear the buffer |
 
-`/resume` switches the commander to another orchestrator conversation in its directory (Workbench 2.6.3 and later lists them, in `GET /api/v1/state`'s `threads`, while two or more can take a message). Typed alone it opens a minibuffer with completion: each conversation by its title, with what it waits on, its driver, and its last words and when, from the chat's recent rows; `current` is the directory's own. `/resume ID` takes a conversation's id or title. Workbench lets an agent token name a conversation (`thread` in `POST /api/v1/send`) only when its own request opened it or you lent it (`wb server token lend`), so listing and talking to the one picked need the optional delegate token (`wb server token add emacs-os-commander-as-user --as-user`, in `~/.authinfo` under the login `emacs-os-commander-as-user`): your lines go there as yours, and the commander says so when you switch. The header shows the conversation picked; `C-c C-c`, `/model` and `/effort` act on it too. `/resume current` goes back. `M-x emacs-os-commander-resume` does the same from anywhere.
+Keys in the commander:
 
-`/away` and `/back` tell Workbench where you are (`POST /api/v1/away` with `{"away": true}` or `{"away": false}`): while you are away, the orchestrator's questions and notices go to your phone; back, they stay at the computer. `M-x emacs-os-commander-away` and `M-x emacs-os-commander-back` do the same from anywhere, and the header line says `away` while you are. Only you may say where you are, so they need the optional delegate token (next paragraph); without it they say how to make one. Nothing else the commander does moves you: your lines go with the agent token, which never marks you away or back. Typing in the orchestrator's terminal brings you back too, which the header learns at the next `/away` or `/back`. A Workbench without the route says so and changes nothing (today's `POST /api/active` marks only another device's page away, never a client on this machine).
+| Key | Does |
+|-----|------|
+| `RET` | Send the line |
+| `M-p` / `M-n` | Walk the input history, which is kept between sessions |
+| `C-c C-c` | Interrupt the orchestrator's turn and stop waiting |
+| `Escape` | The same, while a reply is pending (graphical frames; otherwise it stays the ESC prefix) |
+| `C-c C-a` | Answer its question or permission prompt, as `/answer` does |
 
-The delegate token is a second line in `~/.authinfo` with the login `emacs-os-commander-as-user` (`emacs-os-commander-user-token-login`), made with `wb server token add emacs-os-commander-as-user --as-user`. It speaks as you, so the commander uses it only for what Workbench keeps from agent tokens.
+From any buffer, with `M-x`:
 
-`/save` writes the conversation shown in the commander to a file, read from the buffer itself (nothing is asked of Workbench). As Org, each request is a heading (`* λ play some music`), its reply follows it (bullets as `-`, code as `~code~`, bold as `*bold*`) and notes are plain lines; any name not ending in `.org` gets the text as shown. The banner, the `/save` line itself and anything typed but not sent are left out. `/save` alone writes `emacs-os-commander-YYYY-MM-DD-HHMM.org` in `emacs-os-commander-transcript-directory` (`~/` by default); a relative `FILE` goes there too, and a directory gets the dated name inside it. An existing file is overwritten only when you say yes. `M-x emacs-os-commander-save-transcript` does the same from anywhere and asks for the file name, and `M-x emacs-os-commander-transcript-buffer` shows the Org text in a buffer without saving it (`C-x C-w` saves it).
+| Command | Does |
+|---------|------|
+| `emacs-os-commander-toggle` | Show the commander, or hide it (bind it to a key, say F12) |
+| `emacs-os-commander-send-region`, `-send-buffer`, `-send-file` | Ask the orchestrator about the region, the buffer or a file |
+| `emacs-os-commander-answer` | `/answer` |
+| `emacs-os-commander-set-model`, `-set-effort`, `-set-mode` | `/model`, `/effort`, `/mode` |
+| `emacs-os-commander-usage`, `-compact` | `/usage`, `/compact` |
+| `emacs-os-commander-resume`, `-away`, `-back` | `/resume`, `/away`, `/back` |
+| `emacs-os-commander-save-transcript`, `-transcript-buffer` | `/save`, or the transcript as Org in a buffer |
+| `emacs-os-commander-show-unseen` | Show the commander and clear the unseen count (also a click on it in the mode line) |
+| `emacs-os-commander-start-orchestrator` | `/start` |
 
-The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
+These report in the echo area; the slash commands report in the commander.
 
-While a reply is pending, the header line says what the orchestrator is doing after the spinner, in place of "thinking", cut to fit the window, with how long it has been at it: `waiting on you: a permission for Bash (make test) · 8s` while a dialog waits in its terminal (the listener's `waiting`, when it works in the commander's directory), the line Workbench's event stream sends as an `activity` event (`editing init-ai.el`, `running tests`; a Workbench that sends none shows "thinking" as before), or the tasks running in a conversation Workbench runs for the commander (`thread_state`). It comes only from the event stream and the replies the commander already waits for, never from extra requests, and clears when the reply finishes, `/cancel` runs or `C-c C-c` interrupts.
+### The header line
+
+The header line follows Workbench's event stream. From the left: a green light and the orchestrator's driver and model when it listens; the permission mode when it is not `default` (as a warning when it bypasses asking); `away` while you are; `→ TITLE` while a conversation is picked; the context's share (`ctx 62%`, as a warning from `emacs-os-commander-usage-warning-percent`); a spinner with what the orchestrator is doing while a reply is pending; the prompts waiting on you (`? 2 to answer: /answer`); and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on. In a narrow window the name shrinks to its mark, the attach command goes, and the rest shortens or goes in turn, so the spinner always shows.
+
+While a reply is pending, the header says what the orchestrator is doing after the spinner, in place of "thinking", cut to fit the window, with how long it has been at it: `waiting on you: a permission for Bash (make test) · 8s` while a dialog waits in its terminal (the listener's `waiting`, when it works in the commander's directory), the line Workbench's event stream sends as an `activity` event (`editing init-ai.el`, `running tests`; a Workbench that sends none shows "thinking" as before), or the tasks running in a conversation Workbench runs for the commander (`thread_state`). It comes only from the event stream and the replies the commander already waits for, never from extra requests, and clears when the reply finishes, `/cancel` runs or `C-c C-c` interrupts.
+
+### The commands in detail
+
+Every command that names the orchestrator names the conversation picked with `/new` or `/resume` while there is one, with the delegate token, and this directory's otherwise: the lines you send and their replies, `C-c C-c`, `/model`, `/effort`, `/mode`, `/usage`, `/compact` and the files you attach. A Workbench from before a feature answers that it cannot do it yet, and the commander says so and changes nothing.
+
+`/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's.
+
+`/mode` sets the orchestrator's permission mode (`GET` and `POST /api/v1/mode`). Typed alone, it picks from the modes the orchestrator's driver has, the current one as the default. `bypassPermissions` (any mode whose name says "bypass") lets the orchestrator act without asking you, so the commander asks yes or no first. The mode is yours to set, so it takes the delegate token.
+
+`/usage` asks how full the orchestrator's context is and how close its rate limits are (`GET /api/v1/usage`), and prints, for example, `Context 62% (124k of 200k) · 5h 40% (resets 14:00) · week 12%`: reset times in local time, with the weekday or date when they are not today, and "not reported" for what the chat does not know. The header line then shows the context's share, kept current by the chat's `usage` event after each turn.
+
+`/compact` asks Workbench's chat to compact the orchestrator's context (`POST /api/v1/compact`), so a long conversation goes on with room to spare. It says `Compacted.` when that is done, `Compacted from the next turn.` when a turn is running and the compaction waits for the next one, and `Nothing to compact.` when there is nothing to shed.
+
+`C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
+
+`/new` starts a fresh conversation in the orchestrator's directory, the web app's New chat (`GET` and `POST /api/v1/thread/new`): Workbench runs it itself, one turn at a time, with no terminal, and the commander prints its replies. The note names the conversation and the command that opens it at your computer; every line you type after that goes to it (`POST /api/v1/send` with its `thread`). New chat must be on in Workbench's Settings (under Web app), and the directory must be a project Workbench knows (one with a live conversation: `/start`). The driver is Workbench's pick unless `emacs-os-commander-new-driver` names one.
+
+`/resume` switches the commander to another orchestrator conversation in its directory (Workbench 2.6.3 and later lists them, in `GET /api/v1/state`'s `threads`, while two or more can take a message). Typed alone it opens a minibuffer with completion: each conversation by its title, with what it waits on, its driver, and its last words and when, from the chat's recent rows; `current` is the directory's own. `/resume ID` takes a conversation's id or title. Workbench lets an agent token name a conversation only when its own request opened it or you lent it (`wb server token lend`), so listing and talking to the one picked take the delegate token: your lines go there as yours, and the commander says so when you switch. `/resume current` goes back.
+
+`/answer` answers the orchestrator's questions and permission prompts as you, so you need not attach to its terminal. Workbench lists a prompt only while its web app's Settings, under Web app, has *Answer prompts here* on (`wb server answers on`; workbench 2.6.3 or later). With that and the delegate token, the commander follows Workbench's state under the delegate token and notes each new prompt of this directory's conversation once, for example `Permission: Bash rm -rf build -- /answer`, with its whole text; the header line counts the ones open. It never opens the minibuffer by itself. `/answer` reads the open prompts (`GET /api/v1/state`), lets you pick one when there are several, and asks: a permission is allowed once or rejected (Workbench leaves Always to the terminal, and a prompt too long to show in full can only be rejected from here); a question offers its options, several where it takes several (comma between), and your own text where it allows it. The answer goes to `POST /api/v1/ask`. A prompt answered meanwhile in the terminal, or one a headless conversation already closed, is refused, and the commander says why. Without a delegate token, when the orchestrator waits on you the commander says so once, with the `tmux attach` command to answer in its terminal.
+
+`/away` and `/back` tell Workbench where you are (`POST /api/v1/away` with `{"away": true}` or `{"away": false}`): while you are away, the orchestrator's questions and notices go to your phone; back, they stay at the computer. Only you may say where you are, so they take the delegate token. Nothing else the commander does moves you: your lines go with the agent token, which never marks you away or back. Typing in the orchestrator's terminal brings you back too, which the header learns at the next `/away` or `/back`. A Workbench without the route says so and changes nothing (today's `POST /api/active` marks only another device's page away, never a client on this machine).
+
+To ask about something in Emacs, send it with the request from any buffer: `M-x emacs-os-commander-send-region` (the region, with its file name, its line numbers and a fenced block in the major mode's language), `M-x emacs-os-commander-send-buffer` (the whole buffer, unsaved changes included) and `M-x emacs-os-commander-send-file` (any file, images too, attached as it is). Each asks for the request in the minibuffer (`Ask about region: `), shows the commander and sends it as if you had typed it: a short line such as `Explain this  [region foo.el:12-30]` goes in, enters the history and gets its replies like any other. Text whose request would run past `emacs-os-commander-inline-limit` characters, and every file, goes to Workbench's uploads first (`PUT /api/v1/upload/<id>`) and is attached to the send (its `files`); the orchestrator gets the saved file's path. A file over the Workbench's upload limit is refused before anything is sent. Recalled from the history, the short line is sent as text alone, without what it was about.
+
+`/save` writes the conversation shown in the commander to a file, read from the buffer itself (nothing is asked of Workbench). As Org, each request is a heading (`* λ play some music`), its reply follows it (bullets as `-`, code as `~code~`, bold as `*bold*`) and notes are plain lines; any name not ending in `.org` gets the text as shown. The banner, the `/save` line itself and anything typed but not sent are left out. `/save` alone writes `emacs-os-commander-YYYY-MM-DD-HHMM.org` in `emacs-os-commander-transcript-directory` (`~/` by default); a relative `FILE` goes there too, and a directory gets the dated name inside it. An existing file is overwritten only when you say yes. `M-x emacs-os-commander-transcript-buffer` shows the Org text in a buffer without saving it (`C-x C-w` saves it).
+
+While the commander is hidden (say with `emacs-os-commander-toggle` on F12), replies keep coming. Each reply, error, prompt or question the orchestrator waits on you with counts as unseen, and every buffer's mode line shows the count, `◆ 2` (red when an error is among them). Click it, or `M-x emacs-os-commander-show-unseen`, to show the commander; it clears as soon as the commander shows in a window. With `emacs-os-commander-notify` set to `desktop` or `both`, a desktop notification (over D-Bus) says the same, and clicking it shows the commander.
 
 ## Options
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `emacs-os-commander-url` | `"http://localhost:8090"` | Workbench's chat API |
-| `emacs-os-commander-token-login` | `"emacs-os-commander"` | Login of the token's auth-source entry |
-| `emacs-os-commander-user-token-login` | `"emacs-os-commander-as-user"` | Login of the optional delegate token's entry (`/mode`) |
+| `emacs-os-commander-token-login` | `"emacs-os-commander"` | Login of the agent token's auth-source entry |
+| `emacs-os-commander-user-token-login` | `"emacs-os-commander-as-user"` | Login of the optional delegate token's entry (see *Optional delegate token*) |
 | `emacs-os-commander-directory` | this package's directory | Where the orchestrator runs; the token is scoped to it |
 | `emacs-os-commander-new-driver` | `nil` | Driver of the conversations `/new` starts (`"claude"`, `"opencode"`), or `nil` for Workbench's pick |
 | `emacs-os-commander-orchestrator-command` | `("claude" "--model" "sonnet" "--effort" "medium" "/workbench")` | What `/start` runs |
@@ -147,7 +196,7 @@ While a reply is pending, the header line says what the orchestrator is doing af
 
 ## How it works
 
-Each line is a `POST` to Workbench's chat API with the agent token. Workbench hands it to the session working in the token's project as a prompt (`[agent emacs-os-commander] ...`); that session does the work and answers with `wb chat reply`, and the commander prints the reply. Replies arrive through long polls, and the header line through one long-lived event stream, so nothing polls on a timer. The orchestrator's instructions live in this repository's `CLAUDE.md`: edit it to change how it answers.
+Each line is a `POST` to Workbench's chat API with the agent token (or, to a conversation picked with `/new` or `/resume`, the delegate token). Workbench hands it to the session working in the token's project as a prompt (`[agent emacs-os-commander] ...`); that session does the work and answers with `wb chat reply`, and the commander prints the reply. Replies arrive through long polls, and the header line through one long-lived event stream, so nothing polls on a timer. The orchestrator's instructions live in this repository's `CLAUDE.md`: edit it to change how it answers.
 
 ## License
 

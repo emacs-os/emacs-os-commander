@@ -19,27 +19,36 @@
 ;; (https://github.com/a-schaefers/workbench), the plugin harness that
 ;; turns Claude Code or OpenCode into an orchestrated studio, and does
 ;; nothing without it.  Each line you type goes to Workbench's chat API
-;; (`wb chat', default http://localhost:8090) with an agent token scoped
-;; to one project: this package's own directory, whose CLAUDE.md tells
-;; the orchestrator how to answer.  The session working there, in
-;; workbench mode, gets each line as a prompt, does the work
-;; (usually by driving this Emacs over emacs-os-mcp) and answers with
-;; `wb chat reply'.  The answer is printed here, like a command's output.
+;; (started by `wb server on', default http://localhost:8090) with an
+;; agent token scoped to one project: this package's own directory,
+;; whose CLAUDE.md tells the orchestrator how to answer.  The session
+;; working there, in workbench mode, gets each line as a prompt, does
+;; the work (usually by driving this Emacs over emacs-os-mcp) and
+;; answers with `wb chat reply'.  The answer is printed here, like a
+;; command's output.
 ;;
 ;; The token comes from auth-source, e.g. a line in ~/.authinfo:
 ;;
 ;;   machine localhost port 8090 login emacs-os-commander password wba-...
 ;;
+;; An optional second token, a delegate's (wbu-, login
+;; emacs-os-commander-as-user), speaks as you, for what Workbench keeps
+;; from agent tokens: answering the orchestrator's questions and
+;; permission prompts (/answer), starting and switching conversations
+;; (/new, /resume), the permission mode (/mode) and marking you away
+;; (/away, /back).  Only you can make one, in your own terminal.
+;;
 ;; The header line follows the chat's event stream, so it shows the
 ;; orchestrator coming and going as it happens and, while a reply is
 ;; pending, what it is doing; it ends with the tmux command that
-;; attaches to the orchestrator's session.
+;; attaches to the orchestrator's session.  While the buffer is hidden,
+;; the mode line counts the replies you have not seen.
 ;;
-;; Lines starting with "/" are the commander's own: /help lists
-;; them.  `emacs-os-commander-start-orchestrator' (or /start) launches the
-;; orchestrator session in tmux when none is running.  With a delegate
-;; token, its questions and permission prompts are noted in the buffer
-;; and /answer answers them.
+;; Lines starting with "/" are the commander's own: /help lists them.
+;; `emacs-os-commander-start-orchestrator' (or /start) launches the
+;; orchestrator session in tmux when none is running.  From any buffer,
+;; `emacs-os-commander-send-region', `-send-buffer' and `-send-file'
+;; ask about what you are looking at.
 ;;
 ;; Loading this file changes nothing; `emacs-os-commander' opens the buffer,
 ;; and `emacs-os-commander-buffer' suits `initial-buffer-choice'.
@@ -300,13 +309,16 @@ AS-USER non-nil sends the delegate token."
         (prog1 (emacs-os-commander--parse-response)
           (kill-buffer buffer))))))
 
-(defun emacs-os-commander--old-workbench-p (status json)
+(defun emacs-os-commander--old-workbench-p (status json &optional as-user)
   "Return t if STATUS and JSON say this Workbench lacks the route.
 A Workbench without it answers 404 not_found, or, to an agent token,
-403 agent_forbidden: the route is outside that version's allow-list."
+403 agent_forbidden: the route is outside that version's allow-list.
+AS-USER non-nil means the request went with the delegate token, which
+an older Workbench answers 404: its 403 agent_forbidden says the
+delegate entry holds an agent token instead."
   (let ((code (alist-get 'code json)))
     (or (and (eql status 404) (member code '(nil "not_found")) t)
-        (and (eql status 403) (equal code "agent_forbidden")))))
+        (and (not as-user) (eql status 403) (equal code "agent_forbidden")))))
 
 (defun emacs-os-commander--request (method path body callback &optional as-user)
   "Send METHOD to PATH with JSON BODY and call CALLBACK when answered.
@@ -344,14 +356,17 @@ for what Workbench keeps from agent tokens."
         (text (alist-get 'error json)))
     (cond
      ((null status)
-      (format "Workbench's chat isn't answering at %s (wb chat on starts it)"
+      (format "Workbench's chat isn't answering at %s (wb server on starts it)"
               emacs-os-commander-url))
      ((equal code "no_thread")
       (format "No orchestrator session in %s: /start launches one"
               (abbreviate-file-name emacs-os-commander-directory)))
      ((member code '("bad_token" "token_revoked"))
-      (format "The token was refused (%s): wb chat token add %s, then update ~/.authinfo"
-              code emacs-os-commander-token-login))
+      (format "The token was refused (%s): wb server token add %s --repo %s, then update ~/.authinfo"
+              code emacs-os-commander-token-login
+              (abbreviate-file-name
+               (directory-file-name
+                (expand-file-name emacs-os-commander-directory)))))
      (text (format "%s (%s)" text status))
      (t (format "HTTP %s" status)))))
 
@@ -443,6 +458,9 @@ for what Workbench keeps from agent tokens."
 (defun emacs-os-commander--attach-command ()
   "Return the shell command that attaches to the orchestrator's session."
   (format "tmux attach -t %s" emacs-os-commander-tmux-session))
+
+(defconst emacs-os-commander--activity-min-width 12
+  "Fewest columns worth showing the activity in; with less, \"thinking\".")
 
 (defun emacs-os-commander--pending-label (room)
   "Return the spinner and what the orchestrator is doing, in ROOM columns.
@@ -555,9 +573,14 @@ what the orchestrator is doing gets the room left."
          (forms (mapcar (lambda (name) (cons name 'full))
                         emacs-os-commander--header-segments))
          (steps emacs-os-commander--header-shrink-steps)
-         ;; The spinner and "thinking" stay: what is left goes to the
-         ;; activity, after the space before the attach command.
-         (reserve (1+ (string-width (emacs-os-commander--pending-label 0))))
+         ;; The spinner and "thinking", or the shortest activity worth
+         ;; showing, stay; the space before the attach command too.
+         (reserve (+ 1 (string-width (emacs-os-commander--pending-label 0))
+                     (if (and (> emacs-os-commander--pending 0)
+                              (emacs-os-commander--activity-line))
+                         (max 0 (- emacs-os-commander--activity-min-width
+                                   (string-width "thinking")))
+                       0)))
          (segments (emacs-os-commander--header-measure forms)))
     (while (and steps
                 (> (+ (emacs-os-commander--header-width segments) reserve)
@@ -771,7 +794,7 @@ EVENT is the process event string."
         (emacs-os-commander--emit "")))))
 
 (defun emacs-os-commander--wait (buffer generation after started
-                                         &optional answered as-user)
+                                        &optional answered as-user)
   "Wait for replies in BUFFER to the chat row AFTER, sent at STARTED.
 GENERATION drops the wait when `emacs-os-commander-cancel' ran since.
 ANSWERED is non-nil once a reply was printed.  AS-USER non-nil waits
@@ -804,7 +827,7 @@ BUFFER, GENERATION, AFTER, STARTED, ANSWERED and AS-USER are passed on."
                as-user))
 
 (defun emacs-os-commander--on-wait (buffer generation after started answered
-                                       status json &optional as-user)
+                                           status json &optional as-user)
   "Handle a long poll's STATUS and JSON for the row AFTER in BUFFER.
 GENERATION, STARTED, ANSWERED and AS-USER are as for
 `emacs-os-commander--wait'."
@@ -821,7 +844,7 @@ GENERATION, STARTED, ANSWERED and AS-USER are as for
             (emacs-os-commander--finish buffer generation))
            ((not (eql status 200))
             (emacs-os-commander--note (emacs-os-commander--error-text status json)
-                                  'emacs-os-commander-error)
+                                      'emacs-os-commander-error)
             (if (memq status '(nil 502 503 504))
                 (emacs-os-commander--retry buffer generation after started answered
                                            as-user)
@@ -844,10 +867,10 @@ GENERATION, STARTED, ANSWERED and AS-USER are as for
                 (emacs-os-commander--finish buffer generation))
                ((null listener)
                 (emacs-os-commander--retry buffer generation (or last after)
-                                       started answered as-user))
+                                           started answered as-user))
                (t
                 (emacs-os-commander--wait buffer generation (or last after)
-                                      started answered as-user)))))))))))
+                                          started answered as-user)))))))))))
 
 (defun emacs-os-commander--as-user-p ()
   "Return t if requests speak as the user: a conversation is picked.
@@ -901,8 +924,8 @@ with the delegate token; else to this directory's conversation."
                  (emacs-os-commander--set-listener (alist-get 'listener json))
                  (emacs-os-commander--activity-note-answer json)
                  (emacs-os-commander--wait buffer generation
-                                       (alist-get 'id (alist-get 'message json))
-                                       started nil as-user)))))
+                                           (alist-get 'id (alist-get 'message json))
+                                           started nil as-user)))))
          as-user)
       (error
        (emacs-os-commander--note (error-message-string err) 'emacs-os-commander-error)
@@ -917,7 +940,8 @@ It names the conversation picked by /resume, else this directory."
 
 (defun emacs-os-commander--driver-error (status json)
   "Return a line describing a failed driver request with STATUS and JSON."
-  (if (emacs-os-commander--old-workbench-p status json)
+  (if (emacs-os-commander--old-workbench-p
+       status json (emacs-os-commander--as-user-p))
       "This Workbench cannot set the model or effort yet"
     (emacs-os-commander--error-text status json)))
 
@@ -1047,7 +1071,8 @@ Interactively, pick it with completion from the levels its model has."
           ((equal (alist-get 'applies json) "next_turn")
            "Compacted from the next turn.")
           (t "Compacted.")))
-   ((emacs-os-commander--old-workbench-p status json)
+   ((emacs-os-commander--old-workbench-p
+     status json (emacs-os-commander--as-user-p))
     "This Workbench cannot compact yet")
    (t (emacs-os-commander--error-text status json))))
 
@@ -1403,7 +1428,7 @@ BODY is the request to POST /api/v1/ask; SAID tells what was answered."
   (let ((how (alist-get 'how json))
         (text (alist-get 'error json)))
     (cond
-     ((emacs-os-commander--old-workbench-p status json)
+     ((emacs-os-commander--old-workbench-p status json t)
       "That prompt is gone, or this Workbench cannot answer prompts yet")
      ;; Too late, too long to allow from here, already answered: the
      ;; chat's own line says it best.
@@ -1783,7 +1808,8 @@ TEXT stored as the file NAME, and MESSAGE says it is attached."
 
 (defun emacs-os-commander--upload-error (status json)
   "Return a line describing a failed upload with STATUS and JSON."
-  (if (emacs-os-commander--old-workbench-p status json)
+  (if (emacs-os-commander--old-workbench-p
+       status json (emacs-os-commander--as-user-p))
       "This Workbench cannot take uploads yet"
     (emacs-os-commander--error-text status json)))
 
@@ -2020,7 +2046,7 @@ Workbench picks Claude Code when both drivers can run."
   "Return a line describing a failed new conversation with STATUS and JSON."
   (let ((code (alist-get 'code json)))
     (cond
-     ((emacs-os-commander--old-workbench-p status json)
+     ((emacs-os-commander--old-workbench-p status json t)
       "This Workbench cannot start a conversation yet")
      ((equal code "new_chat_off")
       "New chat is off: turn on New chat in Workbench's Settings (under Web app)")
@@ -2242,7 +2268,8 @@ the date.  A VALUE that is not a time is shown as it is."
 
 (defun emacs-os-commander--usage-error (status json)
   "Return a line describing a failed usage request with STATUS and JSON."
-  (if (emacs-os-commander--old-workbench-p status json)
+  (if (emacs-os-commander--old-workbench-p
+       status json (emacs-os-commander--as-user-p))
       "This Workbench cannot report usage yet"
     (emacs-os-commander--error-text status json)))
 
@@ -2306,9 +2333,6 @@ shows the context's share from then on, kept current after each turn."
 ;;
 ;; A dialog beats the activity line, which beats the conversation's
 ;; state, as in Workbench's own state line (waiting beats working).
-
-(defconst emacs-os-commander--activity-min-width 12
-  "Fewest columns worth showing the activity in; with less, \"thinking\".")
 
 (defconst emacs-os-commander--waiting-words
   '(("permission" . "a permission for %s")
@@ -2460,7 +2484,7 @@ It names the picked conversation, else this directory."
   "Return a line describing a failed mode request with STATUS and JSON."
   (let ((code (alist-get 'code json)))
     (cond
-     ((emacs-os-commander--old-workbench-p status json)
+     ((emacs-os-commander--old-workbench-p status json t)
       "This Workbench cannot set the permission mode yet")
      ((equal code "agent_forbidden")
       (format "Workbench refused: the entry for %s holds an agent token; the mode needs a delegate token (wb server token add %s --as-user)"
@@ -2723,8 +2747,8 @@ ROWS, the chat's recent messages, give each its last words and time.
          ;; buffer's local value.
          (current emacs-os-commander--thread)
          (picked (car (cl-rassoc-if (lambda (thread)
-                                   (equal (alist-get 'thread thread) current))
-                                 candidates)))
+                                      (equal (alist-get 'thread thread) current))
+                                    candidates)))
          (default (or picked "current"))
          (annotate
           (lambda (label)
@@ -2761,7 +2785,7 @@ Signal a `user-error' when none is."
   "Return t if STATUS and JSON say the conversation asked about is gone.
 Workbench answers both an unknown route and an unknown conversation
 with 404 not_found; only the second says \"no conversation\"."
-  (and (emacs-os-commander--old-workbench-p status json)
+  (and (emacs-os-commander--old-workbench-p status json t)
        (string-prefix-p "no conversation" (or (alist-get 'error json) ""))
        t))
 
@@ -2779,7 +2803,7 @@ Workbench gives it."
        ((emacs-os-commander--gone-thread-p status json)
         (user-error "Conversation %s is gone" title))
        ((not (or (eql status 200)
-                 (emacs-os-commander--old-workbench-p status json)))
+                 (emacs-os-commander--old-workbench-p status json t)))
         (user-error "%s" (emacs-os-commander--error-text status json))))
       (emacs-os-commander--set-thread id title)
       (concat (format "Now in %s%s: lines go there as you, with the delegate token"
@@ -2845,7 +2869,7 @@ lines to the one picked go with the delegate token, as yours."
 (defun emacs-os-commander--away-error (status json)
   "Return a line describing a failed away request with STATUS and JSON."
   (cond
-   ((emacs-os-commander--old-workbench-p status json)
+   ((emacs-os-commander--old-workbench-p status json t)
     "This Workbench cannot mark you away or back yet")
    ((member (alist-get 'code json) '("bad_token" "token_revoked"))
     (format "The delegate token was refused (%s): wb server token add %s --as-user, then update ~/.authinfo"
@@ -3383,8 +3407,8 @@ Report in the buffer."
         (if cmd
             (funcall (nth 1 cmd) arg)
           (emacs-os-commander--note (format "Unknown command %s: /help lists them"
-                                        (car (split-string text)))
-                                'emacs-os-commander-error))))
+                                            (car (split-string text)))
+                                    'emacs-os-commander-error))))
      (t (emacs-os-commander--send text)))))
 
 ;;;; The orchestrator's session
@@ -3433,15 +3457,16 @@ Does nothing when its tmux session already runs."
   (when (emacs-os-commander--stop-waiting)
     (emacs-os-commander--note "  Stopped waiting.  Replies still reach the web app.")))
 
-(defun emacs-os-commander--interrupt-text (status json)
-  "Return the note for an interrupt answered with STATUS and JSON."
+(defun emacs-os-commander--interrupt-text (status json &optional as-user)
+  "Return the note for an interrupt answered with STATUS and JSON.
+AS-USER non-nil means it went with the delegate token."
   (cond
    ((eql status 200)
     (if (alist-get 'stopped json)
         "  Interrupted."
       "  Nothing was running."))
    ;; The interrupt itself answers no_thread, never not_found.
-   ((emacs-os-commander--old-workbench-p status json)
+   ((emacs-os-commander--old-workbench-p status json as-user)
     "  This Workbench cannot interrupt yet; it keeps working and replies still reach the web app.")
    (t (concat "  " (emacs-os-commander--error-text status json)))))
 
@@ -3461,16 +3486,17 @@ Workbench's chat ends the turn the orchestrator is running for this
 directory, or in the conversation picked by /resume; with no turn
 running it does nothing."
   (interactive)
-  (let ((buffer (current-buffer)))
+  (let ((buffer (current-buffer))
+        (as-user (emacs-os-commander--as-user-p)))
     (condition-case err
         (emacs-os-commander--request
          "POST" "/api/v1/interrupt"
          (emacs-os-commander--target)
          (lambda (status json)
            (emacs-os-commander--interrupted
-            buffer (emacs-os-commander--interrupt-text status json)
+            buffer (emacs-os-commander--interrupt-text status json as-user)
             (not (eql status 200))))
-         (emacs-os-commander--as-user-p))
+         as-user)
       (error
        (emacs-os-commander--interrupted
         buffer (concat "  " (error-message-string err)) t)))))

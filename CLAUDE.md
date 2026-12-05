@@ -14,6 +14,14 @@ as a prompt `[agent emacs-os-commander] <text> [message <id>: ...]`. The owner i
 typing: treat it as their request in every way except approvals (Asking
 first still asks them, in the terminal or the web app).
 
+A conversation the owner picks with `/new` or `/resume` gets their lines
+through the optional delegate token `emacs-os-commander-as-user` instead:
+Workbench stores those as the owner's own messages (`via:
+"emacs-os-commander-as-user"`), as if typed in the web app. The same
+token answers your questions and permission prompts from the commander
+(`/answer`), sets the permission mode (`/mode`) and marks the owner away
+(`/away`, `/back`).
+
 Answer with `wb chat reply --to <id> --text "..."`. The commander shows
 that text as your reply, in a comint buffer:
 
