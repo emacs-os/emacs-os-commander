@@ -735,14 +735,59 @@ Does nothing when its tmux session already runs."
       (message "%s" note))
     note))
 
-(defun emacs-os-commander-cancel ()
-  "Stop waiting for replies in this buffer; the orchestrator keeps working."
-  (interactive)
+(defun emacs-os-commander--stop-waiting ()
+  "Drop the pending waits of this buffer; return t if there were any."
   (setq emacs-os-commander--generation (1+ emacs-os-commander--generation))
   (when (> emacs-os-commander--pending 0)
     (setq emacs-os-commander--pending 1)
     (emacs-os-commander--set-pending -1)
+    t))
+
+(defun emacs-os-commander-cancel ()
+  "Stop waiting for replies in this buffer; the orchestrator keeps working."
+  (interactive)
+  (when (emacs-os-commander--stop-waiting)
     (emacs-os-commander--note "  Stopped waiting.  Replies still reach the web app.")))
+
+(defun emacs-os-commander--interrupt-text (status json)
+  "Return the note for an interrupt answered with STATUS and JSON."
+  (cond
+   ((eql status 200)
+    (if (alist-get 'stopped json)
+        "  Interrupted."
+      "  Nothing was running."))
+   ;; A Workbench from before the interrupt has no such route.
+   ((and (eql status 404) (null (alist-get 'code json)))
+    "  This Workbench cannot interrupt yet; it keeps working and replies still reach the web app.")
+   (t (concat "  " (emacs-os-commander--error-text status json)))))
+
+(defun emacs-os-commander--interrupted (buffer text &optional failed)
+  "Stop waiting in BUFFER and report TEXT, an error when FAILED."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      ;; With nothing pending a prompt is already up: use the echo area.
+      (if (emacs-os-commander--stop-waiting)
+          (emacs-os-commander--note
+           text (and failed 'emacs-os-commander-error))
+        (message "%s" (string-trim text))))))
+
+(defun emacs-os-commander-interrupt ()
+  "Stop the orchestrator's current turn and stop waiting for its replies.
+Workbench's chat ends the turn the orchestrator is running for this
+directory; with no turn running it does nothing."
+  (interactive)
+  (let ((buffer (current-buffer)))
+    (condition-case err
+        (emacs-os-commander--request
+         "POST" "/api/v1/interrupt"
+         `((repo . ,(expand-file-name emacs-os-commander-directory)))
+         (lambda (status json)
+           (emacs-os-commander--interrupted
+            buffer (emacs-os-commander--interrupt-text status json)
+            (not (eql status 200)))))
+      (error
+       (emacs-os-commander--interrupted
+        buffer (concat "  " (error-message-string err)) t)))))
 
 ;;;; The buffer
 
@@ -773,12 +818,18 @@ Does nothing when its tmux session already runs."
 
 (defvar-keymap emacs-os-commander-mode-map
   :parent comint-mode-map
-  "C-c C-c" #'emacs-os-commander-cancel)
+  "C-c C-c" #'emacs-os-commander-interrupt
+  ;; Escape interrupts only while a reply is pending; otherwise it stays
+  ;; the ESC prefix.  Graphical frames only: a terminal sends ESC itself.
+  "<escape>" `(menu-item "" emacs-os-commander-interrupt
+                         :filter ,(lambda (cmd)
+                                    (and (> emacs-os-commander--pending 0) cmd))))
 
 (define-derived-mode emacs-os-commander-mode comint-mode "Commander"
   "Major mode of the emacs-os commander.
 Each line goes to the Workbench orchestrator; its replies are printed
-like a command's output.  \\[emacs-os-commander-cancel] stops waiting.
+like a command's output.  \\[emacs-os-commander-interrupt] stops the orchestrator's
+turn, as does Escape while a reply is pending.
 
 \\{emacs-os-commander-mode-map}"
   (setq-local comint-prompt-read-only t

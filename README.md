@@ -70,10 +70,12 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/help` | List these commands |
 | `/status` | Check whether the orchestrator listens |
 | `/start` | Launch the orchestrator in tmux |
-| `/cancel` | Stop waiting for replies (the orchestrator keeps working) |
+| `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
 | `/clear` | Clear the buffer |
 
-`M-p` / `M-n` walk the input history, which is kept between sessions. `C-c C-c` stops waiting.
+`M-p` / `M-n` walk the input history, which is kept between sessions.
+
+`C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
 
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
