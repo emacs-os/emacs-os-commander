@@ -4395,8 +4395,9 @@ For `minibuffer-exit-hook'."
 
 (defun emacs-os-commander--drop-hide (frame)
   "Give the focus back to FRAME's parent, slide FRAME away and delete it.
-Deleted, not made invisible: on pgtk a child frame made invisible does
-not show again, and a new one costs little, since the buffer stays."
+Deleted, not made invisible: a fresh child frame each time behaved
+reliably on pgtk where reshowing a hidden one did not, and it costs
+little, since the buffer stays."
   (when (eq frame (selected-frame))
     (select-frame-set-input-focus (frame-parent frame)))
   (emacs-os-commander--drop-slide
