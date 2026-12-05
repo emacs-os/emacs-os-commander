@@ -806,25 +806,36 @@ Interactively, pick it with completion from the levels its model has."
   '(("/help" emacs-os-commander--cmd-help "list these commands")
     ("/status" emacs-os-commander--cmd-status "check whether the orchestrator listens")
     ("/start" emacs-os-commander--cmd-start "launch the orchestrator in tmux")
-    ("/cancel" emacs-os-commander--cmd-cancel "stop waiting for replies")
-    ("/model" emacs-os-commander--cmd-model "set the orchestrator's model (alone: pick one)")
-    ("/effort" emacs-os-commander--cmd-effort "set its effort (alone: pick a level)")
+    ("/cancel" emacs-os-commander--cmd-cancel
+     "stop waiting for replies; the orchestrator keeps working")
+    ("/model" emacs-os-commander--cmd-model
+     "set the orchestrator's model from its next turn; alone, pick one" "[NAME]")
+    ("/effort" emacs-os-commander--cmd-effort
+     "set its effort (low ... max); alone, pick a level" "[LEVEL]")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
-  "The commander's own commands: (NAME FUNCTION HELP).
-FUNCTION is called with the rest of the line, or nil when there is none.")
+  "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
+FUNCTION is called with the rest of the line, or nil when there is none.
+ARGS, when present, is how `/help' shows the arguments.")
 
 (defun emacs-os-commander--cmd-help (&optional _arg)
-  "Print the commander's own commands."
+  "Print the commander's own commands and its keys."
   (emacs-os-commander--emit
    (concat
     (mapconcat (lambda (c)
-                 (concat (propertize (format "  %-8s " (car c))
+                 (concat (propertize (format "  %-16s " (string-join
+                                                         (delq nil (list (car c) (nth 3 c)))
+                                                         " "))
                                      'font-lock-face 'emacs-os-commander-code)
                          (propertize (nth 2 c) 'font-lock-face 'emacs-os-commander-dim)))
                emacs-os-commander--commands "\n")
     "\n"
-    (propertize "  Anything else goes to the orchestrator.  M-p / M-n: history.\n"
-                'font-lock-face 'emacs-os-commander-dim))))
+    (propertize
+     (substitute-command-keys
+      (concat "  Anything else goes to the orchestrator.\n"
+              "  \\<emacs-os-commander-mode-map>\\[emacs-os-commander-interrupt]"
+              " interrupts it (Escape too, while it thinks);"
+              " M-p / M-n walk the history.\n"))
+     'font-lock-face 'emacs-os-commander-dim))))
 
 (defun emacs-os-commander--cmd-status (&optional _arg)
   "Print whether a driver listens."
