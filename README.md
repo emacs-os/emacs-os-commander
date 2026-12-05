@@ -73,6 +73,7 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
 | `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
 | `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
+| `/answer` | Answer the orchestrator's question or permission prompt (`C-c C-a`; needs a delegate token) |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
@@ -80,6 +81,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 `/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's. `M-x emacs-os-commander-set-model` and `M-x emacs-os-commander-set-effort` do the same from anywhere. The header line shows the model and effort in force. With a Workbench from before this, they say so and change nothing.
 
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
+
+`/answer` (or `C-c C-a`, or `M-x emacs-os-commander-answer` from anywhere) answers the orchestrator's questions and permission prompts as you, so you need not attach to its terminal. Workbench keeps prompts from agent tokens, so this takes a delegate token, which speaks as you: make one with `wb server token add emacs-os-commander-as-user --as-user` and save it in `~/.authinfo` as in Setup, with login `emacs-os-commander-as-user` (`emacs-os-commander-user-token-login`). Workbench lists a prompt only while its web app's Settings, under Web app, has *Answer prompts here* on (`wb server answers on`; workbench 2.6.3 or later). With all that, the commander follows Workbench's state under the delegate token and notes each new prompt of this directory's conversation once, for example `Permission: Bash rm -rf build -- /answer`, with its whole text; the header line counts the ones open. It never opens the minibuffer by itself. `/answer` reads the open prompts (`GET /api/v1/state`), lets you pick one when there are several, and asks: a permission is allowed once or rejected (Workbench leaves Always to the terminal, and a prompt too long to show in full can only be rejected from here); a question offers its options, several where it takes several (comma between), and your own text where it allows it. The answer goes to `POST /api/v1/ask`, which Workbench records as given through the delegate token. A prompt answered meanwhile in the terminal, or one a headless conversation already closed, is refused, and the commander says why. Without a delegate token, when the orchestrator waits on you the commander says so once, with the `tmux attach` command to answer in its terminal.
 
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
@@ -89,6 +92,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 |----------|---------|-------------|
 | `emacs-os-commander-url` | `"http://localhost:8090"` | Workbench's chat API |
 | `emacs-os-commander-token-login` | `"emacs-os-commander"` | Login of the token's auth-source entry |
+| `emacs-os-commander-user-token-login` | `"emacs-os-commander-as-user"` | Login of the optional delegate token's entry, for `/answer` |
 | `emacs-os-commander-directory` | this package's directory | Where the orchestrator runs; the token is scoped to it |
 | `emacs-os-commander-orchestrator-command` | `("claude" "--model" "sonnet" "--effort" "medium" "/workbench")` | What `/start` runs |
 | `emacs-os-commander-tmux-session` | `"emacs-os-commander"` | The orchestrator's tmux session |
