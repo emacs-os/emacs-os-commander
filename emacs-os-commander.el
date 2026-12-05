@@ -68,6 +68,16 @@
 The entry's host and port are taken from `emacs-os-commander-url'."
   :type 'string)
 
+(defcustom emacs-os-commander-user-token-login "emacs-os-commander-as-user"
+  "Login of the optional delegate token's auth-source entry.
+A delegate token (wbu-, made with `wb server token add NAME --as-user')
+speaks as you.  The commander uses it only for what Workbench keeps
+from agent tokens: answering the orchestrator's questions, starting
+and switching conversations, marking you away and the permission mode.
+Without the entry those commands say how to make one.  The entry's host
+and port are taken from `emacs-os-commander-url'."
+  :type 'string)
+
 (defun emacs-os-commander--source-directory ()
   "Return the directory of this package's source, symlinks resolved.
 It holds the CLAUDE.md that tells the orchestrator how to answer."
@@ -180,19 +190,36 @@ orchestrator how to answer the commander."
 
 ;;;; HTTP
 
-(defun emacs-os-commander--token ()
-  "Return the agent token from auth-source, or signal an error."
+(defun emacs-os-commander--find-token (login)
+  "Return the auth-source secret for LOGIN at the chat's address, or nil."
   (let* ((url (url-generic-parse-url emacs-os-commander-url))
-         (found (car (auth-source-search
-                      :host (url-host url)
-                      :port (number-to-string (url-port url))
-                      :user emacs-os-commander-token-login
-                      :max 1)))
-         (secret (plist-get found :secret)))
-    (unless secret
-      (error "No auth-source entry for %s at %s:%s"
-             emacs-os-commander-token-login (url-host url) (url-port url)))
+         (secret (plist-get (car (auth-source-search
+                                  :host (url-host url)
+                                  :port (number-to-string (url-port url))
+                                  :user login
+                                  :max 1))
+                            :secret)))
     (if (functionp secret) (funcall secret) secret)))
+
+(defun emacs-os-commander--token (&optional as-user)
+  "Return the agent token from auth-source, or signal an error.
+With AS-USER, return the delegate token instead; without its entry,
+signal a `user-error' that says how to make one."
+  (let ((url (url-generic-parse-url emacs-os-commander-url))
+        (login (if as-user
+                   emacs-os-commander-user-token-login
+                 emacs-os-commander-token-login)))
+    (or (emacs-os-commander--find-token login)
+        (if as-user
+            (user-error "This needs a delegate token: wb server token add %s --as-user, then a line \"machine %s port %s login %s password TOKEN\" in ~/.authinfo"
+                        login (url-host url) (url-port url) login)
+          (error "No auth-source entry for %s at %s:%s"
+                 login (url-host url) (url-port url))))))
+
+(defun emacs-os-commander--user-token-p ()
+  "Return t if a delegate token is set up for this chat."
+  (and (emacs-os-commander--find-token emacs-os-commander-user-token-login)
+       t))
 
 (defun emacs-os-commander--parse-response ()
   "Return (STATUS . JSON) for the HTTP response in the current buffer.
@@ -206,21 +233,23 @@ JSON is an alist, or nil when the body is not JSON."
                                       :null-object nil :false-object nil))))
     (cons status json)))
 
-(defun emacs-os-commander--headers (body)
-  "Return the headers of a request; BODY non-nil means it sends JSON."
+(defun emacs-os-commander--headers (body &optional as-user)
+  "Return the headers of a request; BODY non-nil means it sends JSON.
+AS-USER non-nil sends the delegate token instead of the agent token."
   ;; Unibyte, or url.el refuses a request whose body has non-ASCII
   ;; bytes: auth-source returns the token as a multibyte string.
   `(("Authorization" . ,(encode-coding-string
-                         (concat "Bearer " (emacs-os-commander--token))
+                         (concat "Bearer " (emacs-os-commander--token as-user))
                          'utf-8))
     ,@(when body '(("Content-Type" . "application/json")))))
 
-(defun emacs-os-commander--request-now (path)
+(defun emacs-os-commander--request-now (path &optional as-user)
   "GET PATH and return (STATUS . JSON) at once.
 STATUS is nil when the chat did not answer within a few seconds.  For
-what a prompt needs before it opens; the chat runs on this machine."
+what a prompt needs before it opens; the chat runs on this machine.
+AS-USER non-nil sends the delegate token."
   (let* ((url-request-method "GET")
-         (url-request-extra-headers (emacs-os-commander--headers nil))
+         (url-request-extra-headers (emacs-os-commander--headers nil as-user))
          (url-http-attempt-keepalives nil)
          (buffer (ignore-errors
                    (url-retrieve-synchronously
@@ -238,13 +267,14 @@ Workbench answers an unknown route with 404 not_found."
        (member (alist-get 'code json) '(nil "not_found"))
        t))
 
-(defun emacs-os-commander--request (method path body callback)
+(defun emacs-os-commander--request (method path body callback &optional as-user)
   "Send METHOD to PATH with JSON BODY and call CALLBACK when answered.
 PATH is relative to `emacs-os-commander-url'.  BODY is an alist or nil.
 CALLBACK gets STATUS (an integer, or nil when the connection failed)
-and the response's JSON."
+and the response's JSON.  AS-USER non-nil sends the delegate token,
+for what Workbench keeps from agent tokens."
   (let ((url-request-method method)
-        (url-request-extra-headers (emacs-os-commander--headers body))
+        (url-request-extra-headers (emacs-os-commander--headers body as-user))
         (url-request-data
          (when body (encode-coding-string (json-serialize body) 'utf-8)))
         (url-http-attempt-keepalives nil)
