@@ -217,6 +217,9 @@ opened.  See `emacs-os-commander--target'.")
 It holds the id too, so a title never outlives its conversation when
 something else sets `emacs-os-commander--thread'.")
 
+(defvar-local emacs-os-commander--mode nil
+  "The orchestrator's permission mode as last reported, or nil if unknown.")
+
 (defvar-local emacs-os-commander--usage nil
   "The orchestrator's usage as last reported: an alist, or nil for none.
 It has the chat's `thread', `context' and `limits'.")
@@ -457,42 +460,122 @@ when there is one and it fits; see `emacs-os-commander--activity-text'."
               (or activity (propertize "thinking" 'face 'emacs-os-commander-accent))
               (propertize count 'face 'emacs-os-commander-accent)))))
 
+(defconst emacs-os-commander--header-segments
+  '(brand listener mode away thread usage asks attach)
+  "The header line's segments, besides the spinner and the activity.")
+
+(defconst emacs-os-commander--header-shrink-steps
+  '((brand . short) (attach . none) (asks . short) (listener . short)
+    (usage . none) (thread . short) (mode . short) (thread . none)
+    (mode . none) (away . none))
+  "How the header line makes room in a narrow window, step by step.
+Each step is (SEGMENT . FORM): FORM `short' shortens SEGMENT, `none'
+leaves it out.  Steps are taken in order until the header fits.")
+
+(defun emacs-os-commander--brand-segment (short)
+  "Return the header's name of the commander; SHORT means just its mark."
+  (if short
+      (propertize " ◆ " 'face 'emacs-os-commander-accent)
+    (concat (propertize " ◆ emacs-os " 'face 'emacs-os-commander-accent)
+            (propertize "commander  " 'face 'emacs-os-commander-dim))))
+
+(defun emacs-os-commander--listener-segment (short)
+  "Return the header's word on the orchestrator: listening, and its driver.
+SHORT means the driver's tool alone, or a shorter word."
+  (let ((driver (alist-get 'driver emacs-os-commander--listener)))
+    (pcase emacs-os-commander--health
+      ('listening
+       (concat (propertize "● " 'face 'emacs-os-commander-ok)
+               (if short
+                   (format "%s" (or (alist-get 'tool driver) "orchestrator"))
+                 (emacs-os-commander--driver-label driver))))
+      ('idle (propertize (if short "○ idle" "○ nobody listening") 'face 'warning))
+      ('down (propertize (if short "✕ down" "✕ chat down")
+                         'face 'emacs-os-commander-error))
+      (_ (propertize (if short "…" "… checking") 'face 'emacs-os-commander-dim)))))
+
+(defun emacs-os-commander--thread-segment (short)
+  "Return the header's note of the picked conversation, or \"\".
+SHORT cuts its title short."
+  (if (not emacs-os-commander--thread)
+      ""
+    (propertize (format "   → %s"
+                        (if short
+                            (truncate-string-to-width
+                             (emacs-os-commander--thread-label) 14 nil nil "…")
+                          (emacs-os-commander--thread-label)))
+                'face 'emacs-os-commander-accent
+                'help-echo (format "Lines go to %s as you; /resume current goes back"
+                                   emacs-os-commander--thread))))
+
+(defun emacs-os-commander--attach-segment ()
+  "Return the header's attach command, the way into the orchestrator."
+  (propertize (emacs-os-commander--attach-command)
+              'face 'emacs-os-commander-dim
+              'help-echo "Attach to the orchestrator's tmux session"))
+
+(defun emacs-os-commander--header-segment (name form)
+  "Return the header segment NAME in FORM: `full', `short' or `none'."
+  (let ((short (eq form 'short)))
+    (if (eq form 'none)
+        ""
+      (pcase name
+        ('brand (emacs-os-commander--brand-segment short))
+        ('listener (emacs-os-commander--listener-segment short))
+        ('mode (emacs-os-commander--mode-label short))
+        ('away (emacs-os-commander--away-segment))
+        ('thread (emacs-os-commander--thread-segment short))
+        ('usage (emacs-os-commander--usage-header))
+        ('asks (emacs-os-commander--asks-header short))
+        ('attach (emacs-os-commander--attach-segment))))))
+
+(defun emacs-os-commander--header-measure (forms)
+  "Return the header's segments as (NAME . TEXT), each in its form in FORMS."
+  (mapcar (lambda (form)
+            (cons (car form)
+                  (emacs-os-commander--header-segment (car form) (cdr form))))
+          forms))
+
+(defun emacs-os-commander--header-width (segments)
+  "Return the columns SEGMENTS, a list of (NAME . TEXT), take together."
+  (apply #'+ (mapcar (lambda (segment) (string-width (cdr segment))) segments)))
+
 (defun emacs-os-commander--header ()
   "Return the header line of the commander.
-It ends, flush right, with the tmux command that attaches to the
-orchestrator: a way in when the chat is not enough."
-  (let* ((left
-          (concat
-           (propertize " ◆ emacs-os " 'face 'emacs-os-commander-accent)
-           (propertize "commander  " 'face 'emacs-os-commander-dim)
-           (pcase emacs-os-commander--health
-             ('listening
-              (concat (propertize "● " 'face 'emacs-os-commander-ok)
-                      (emacs-os-commander--driver-label
-                       (alist-get 'driver emacs-os-commander--listener))))
-             ('idle (propertize "○ nobody listening" 'face 'warning))
-             ('down (propertize "✕ chat down" 'face 'emacs-os-commander-error))
-             (_ (propertize "… checking" 'face 'emacs-os-commander-dim)))))
-         (attach (emacs-os-commander--attach-command))
-         ;; During redisplay the selected window is the one drawn.
-         (room (- (window-total-width) (string-width left)
-                  (string-width attach) 2)))
-    (concat
-     left
-     (emacs-os-commander--mode-label)
-     (if emacs-os-commander--thread
-         (propertize (format "   → %s" (emacs-os-commander--thread-label))
-                     'face 'emacs-os-commander-accent
-                     'help-echo (format "Lines go to %s as you; /resume current goes back"
-                                        emacs-os-commander--thread))
-       "")
-     (emacs-os-commander--usage-header)
-     (emacs-os-commander--pending-label room)
-     (emacs-os-commander--asks-header)
-     (propertize " " 'display
-                 `(space :align-to (- right ,(1+ (string-width attach)))))
-     (propertize attach 'face 'emacs-os-commander-dim
-                 'help-echo "Attach to the orchestrator's tmux session"))))
+From the left: the name, whether the orchestrator listens and its
+driver, the permission mode, away, the picked conversation, the
+context's share, the spinner with what the orchestrator is doing,
+and the prompts waiting on you.  It ends, flush right, with the tmux
+command that attaches to the orchestrator: a way in when the chat is
+not enough.  In a narrow window the segments are shortened or left
+out in the order of `emacs-os-commander--header-shrink-steps', and
+what the orchestrator is doing gets the room left."
+  (let* ((width (window-total-width)) ; The window being drawn.
+         (forms (mapcar (lambda (name) (cons name 'full))
+                        emacs-os-commander--header-segments))
+         (steps emacs-os-commander--header-shrink-steps)
+         ;; The spinner and "thinking" stay: what is left goes to the
+         ;; activity, after the space before the attach command.
+         (reserve (1+ (string-width (emacs-os-commander--pending-label 0))))
+         (segments (emacs-os-commander--header-measure forms)))
+    (while (and steps
+                (> (+ (emacs-os-commander--header-width segments) reserve)
+                   width))
+      (setf (alist-get (caar steps) forms) (cdar steps))
+      (setq steps (cdr steps)
+            segments (emacs-os-commander--header-measure forms)))
+    (let ((attach (alist-get 'attach segments))
+          (room (- width (emacs-os-commander--header-width segments) 1)))
+      (concat
+       (mapconcat (lambda (name) (alist-get name segments))
+                  '(brand listener mode away thread usage) "")
+       (emacs-os-commander--pending-label room)
+       (alist-get 'asks segments)
+       (if (string-empty-p attach)
+           ""
+         (concat (propertize " " 'display
+                             `(space :align-to (- right ,(1+ (string-width attach)))))
+                 attach))))))
 
 (defun emacs-os-commander--spin (buffer)
   "Advance the spinner of BUFFER and redraw its header line."
@@ -765,6 +848,25 @@ GENERATION, STARTED, ANSWERED and AS-USER are as for
                 (emacs-os-commander--wait buffer generation (or last after)
                                       started answered as-user)))))))))))
 
+(defun emacs-os-commander--as-user-p ()
+  "Return t if requests speak as the user: a conversation is picked.
+See `emacs-os-commander--thread'."
+  (and emacs-os-commander--thread t))
+
+(defun emacs-os-commander--target ()
+  "Return the alist a request names its orchestrator by.
+That is the conversation picked by /new or /resume (`thread'), else
+this directory (`repo').  Requests that name it go with the delegate
+token while it is a conversation: see `emacs-os-commander--as-user-p'."
+  (if emacs-os-commander--thread
+      `((thread . ,emacs-os-commander--thread))
+    `((repo . ,(expand-file-name emacs-os-commander-directory)))))
+
+(defun emacs-os-commander--target-query ()
+  "Return the query string that names the orchestrator, as \"repo=...\"."
+  (pcase-let ((`((,key . ,value)) (emacs-os-commander--target)))
+    (format "%s=%s" key (url-hexify-string value))))
+
 (defun emacs-os-commander--cid ()
   "Return a fresh client id for a message, so a retry never lands twice."
   (format "cc-%x-%04x" (floor (float-time)) (random 65536)))
@@ -810,8 +912,7 @@ with the delegate token; else to this directory's conversation."
 (defun emacs-os-commander--driver-path ()
   "Return the chat path of the orchestrator's driver.
 It names the conversation picked by /resume, else this directory."
-  (pcase-let ((`((,key . ,value)) (emacs-os-commander--target)))
-    (format "/api/v1/driver?%s=%s" key (url-hexify-string value))))
+  (concat "/api/v1/driver?" (emacs-os-commander--target-query)))
 
 (defun emacs-os-commander--driver-error (status json)
   "Return a line describing a failed driver request with STATUS and JSON."
@@ -937,21 +1038,6 @@ Interactively, pick it with completion from the levels its model has."
 
 ;;;; Compacting the context
 
-;; Buffer-local where the commander talks to one conversation by id;
-;; unbound or nil means the orchestrator of `emacs-os-commander-directory'.
-(defvar emacs-os-commander--thread)
-
-(defun emacs-os-commander--compact-body ()
-  "Return the body that names the orchestrator to compact.
-That is its conversation, when `emacs-os-commander--thread' names one
-in this buffer, else the orchestrator's directory, as an interrupt
-names it."
-  (let ((thread (and (boundp 'emacs-os-commander--thread)
-                     emacs-os-commander--thread)))
-    (if thread
-        `((thread . ,thread))
-      `((repo . ,(expand-file-name emacs-os-commander-directory))))))
-
 (defun emacs-os-commander--compact-text (status json)
   "Return the line for a compaction answered with STATUS and JSON."
   (cond
@@ -971,12 +1057,13 @@ it failed."
   (let ((buffer (current-buffer)))
     (condition-case err
         (emacs-os-commander--request
-         "POST" "/api/v1/compact" (emacs-os-commander--compact-body)
+         "POST" "/api/v1/compact" (emacs-os-commander--target)
          (lambda (status json)
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
                (funcall report (emacs-os-commander--compact-text status json)
-                        (not (eql status 200)))))))
+                        (not (eql status 200))))))
+         (emacs-os-commander--as-user-p))
       (error (funcall report (error-message-string err) t)))))
 
 ;;;###autoload
@@ -1129,11 +1216,14 @@ Like `emacs-os-commander--report-note', for a prompt already up."
                       emacs-os-commander--asks-seen))
     (force-mode-line-update)))
 
-(defun emacs-os-commander--asks-header ()
-  "Return the header line's count of prompts waiting on you, or \"\"."
+(defun emacs-os-commander--asks-header (&optional short)
+  "Return the header line's count of prompts waiting on you, or \"\".
+SHORT means the count alone."
   (if emacs-os-commander--asks
-      (propertize (format "   ? %d to answer: /answer" (length emacs-os-commander--asks))
-                  'face 'warning)
+      (propertize (format (if short "   ? %d" "   ? %d to answer: /answer")
+                          (length emacs-os-commander--asks))
+                  'face 'warning
+                  'help-echo "Prompts waiting on you: /answer")
     ""))
 
 ;;;;; The delegate token's stream
@@ -1708,7 +1798,8 @@ a line saying why it was not stored."
         (let ((url-request-method "PUT")
               ;; Unibyte headers, or url.el refuses the binary body.
               (url-request-extra-headers
-               (append (emacs-os-commander--headers nil)
+               (append (emacs-os-commander--headers
+                        nil (emacs-os-commander--as-user-p))
                        `(("X-File-Name"
                           . ,(encode-coding-string (url-hexify-string name)
                                                    'utf-8))
@@ -1994,7 +2085,7 @@ sent at STARTED, are awaited unless GENERATION was cancelled."
             (emacs-os-commander--report-note
              (emacs-os-commander--new-error status json) t)
             (emacs-os-commander--finish buffer generation))
-        (setq emacs-os-commander--thread (alist-get 'thread json))
+        (emacs-os-commander--set-thread (alist-get 'thread json))
         (emacs-os-commander--report-note (emacs-os-commander--new-note json) nil)
         (emacs-os-commander--wait buffer generation
                                   (alist-get 'id (alist-get 'message json))
@@ -2036,9 +2127,9 @@ lines go to it.  Signal a `user-error' when it cannot start."
 ;; limits: [{name, percent, resets_at}] | null}.
 
 (defun emacs-os-commander--usage-path ()
-  "Return the chat path of this directory's orchestrator usage."
-  (concat "/api/v1/usage?repo="
-          (url-hexify-string (expand-file-name emacs-os-commander-directory))))
+  "Return the chat path of the orchestrator's usage.
+It names the picked conversation, else this directory."
+  (concat "/api/v1/usage?" (emacs-os-commander--target-query)))
 
 (defun emacs-os-commander--same-repo-p (repo)
   "Return t if REPO names `emacs-os-commander-directory'."
@@ -2047,9 +2138,13 @@ lines go to it.  Signal a `user-error' when it cannot start."
 
 (defun emacs-os-commander--set-usage (usage)
   "Record USAGE, the chat's usage object, and redraw the header line.
-An object whose `repo' names another project is ignored."
-  (let ((repo (alist-get 'repo usage)))
-    (unless (and (stringp repo) (not (emacs-os-commander--same-repo-p repo)))
+An object whose `repo' names another project is ignored, and so is one
+of another conversation while one is picked."
+  (let ((repo (alist-get 'repo usage))
+        (thread (alist-get 'thread usage)))
+    (unless (or (and (stringp repo) (not (emacs-os-commander--same-repo-p repo)))
+                (and emacs-os-commander--thread (stringp thread)
+                     (not (equal thread emacs-os-commander--thread))))
       (setq emacs-os-commander--usage usage)
       (force-mode-line-update))))
 
@@ -2163,7 +2258,8 @@ signals its error."
          (with-current-buffer buffer
            (when (eql status 200)
              (emacs-os-commander--set-usage json))
-           (funcall callback status json)))))))
+           (funcall callback status json))))
+     (emacs-os-commander--as-user-p))))
 
 (defun emacs-os-commander--usage-refresh ()
   "Bring the header line's usage up to date, quietly.
@@ -2354,13 +2450,10 @@ Nil when there is nothing to show or too little room for it."
 ;; to set: Workbench keeps it from agent tokens, so every request here
 ;; sends the delegate token.
 
-(defvar-local emacs-os-commander--mode nil
-  "The orchestrator's permission mode as last reported, or nil if unknown.")
-
 (defun emacs-os-commander--mode-path ()
-  "Return the chat path of this directory's orchestrator permission mode."
-  (concat "/api/v1/mode?repo="
-          (url-hexify-string (expand-file-name emacs-os-commander-directory))))
+  "Return the chat path of the orchestrator's permission mode.
+It names the picked conversation, else this directory."
+  (concat "/api/v1/mode?" (emacs-os-commander--target-query)))
 
 (defun emacs-os-commander--mode-error (status json)
   "Return a line describing a failed mode request with STATUS and JSON."
@@ -2382,13 +2475,14 @@ Nil when there is nothing to show or too little room for it."
   (setq emacs-os-commander--mode mode)
   (force-mode-line-update))
 
-(defun emacs-os-commander--mode-label ()
+(defun emacs-os-commander--mode-label (&optional short)
   "Return the header's note of the permission mode, or \"\" for default.
-Nothing is shown for the default mode or while the mode is unknown."
+Nothing is shown for the default mode or while the mode is unknown.
+SHORT means the mode's name alone."
   (let ((mode emacs-os-commander--mode))
     (if (or (null mode) (equal mode "default"))
         ""
-      (propertize (format "  mode: %s" mode)
+      (propertize (format (if short "  %s" "  mode: %s") mode)
                   'face (if (emacs-os-commander--bypass-mode-p mode)
                             'warning
                           'emacs-os-commander-dim)))))
@@ -2458,8 +2552,7 @@ it failed."
     (condition-case err
         (emacs-os-commander--request
          "POST" "/api/v1/mode"
-         `((repo . ,(expand-file-name emacs-os-commander-directory))
-           (mode . ,mode))
+         `(,@(emacs-os-commander--target) (mode . ,mode))
          (lambda (status json)
            (emacs-os-commander--mode-set buffer status json report))
          t)
@@ -2512,18 +2605,6 @@ is confirmed first.  This needs the delegate token, see
 ;; opened it or the user lent it, so /resume lists them and sends to the
 ;; one picked with the delegate token, as the user.
 
-(defun emacs-os-commander--as-user-p ()
-  "Return t if requests speak as the user: a conversation is picked."
-  (and emacs-os-commander--thread t))
-
-(defun emacs-os-commander--target ()
-  "Return the alist a request names its orchestrator by.
-That is the conversation picked by /resume (`thread'), else this
-directory (`repo')."
-  (if emacs-os-commander--thread
-      `((thread . ,emacs-os-commander--thread))
-    `((repo . ,(expand-file-name emacs-os-commander-directory)))))
-
 (defun emacs-os-commander--thread-label ()
   "Return the picked conversation's title, or its id without one."
   (or (and (equal (car emacs-os-commander--thread-title)
@@ -2535,7 +2616,12 @@ directory (`repo')."
   "Send from now on to the conversation ID, titled TITLE.
 ID nil goes back to this directory's own conversation."
   (setq emacs-os-commander--thread id
-        emacs-os-commander--thread-title (and id title (cons id title)))
+        emacs-os-commander--thread-title (and id title (cons id title))
+        ;; The context and the mode are the conversation's: ask again.
+        emacs-os-commander--usage nil
+        emacs-os-commander--mode nil)
+  (emacs-os-commander--usage-refresh)
+  (emacs-os-commander--refresh-mode)
   (force-mode-line-update))
 
 (defun emacs-os-commander--here-p (thread)
@@ -2747,6 +2833,13 @@ lines to the one picked go with the delegate token, as yours."
 ;; you are: its lines go with the agent token, which never marks you
 ;; away or back.  Typing in the orchestrator's terminal brings you back
 ;; too, and the header does not see that until the next /away or /back.
+
+(defun emacs-os-commander--away-segment ()
+  "Return the header's note that you are away, or \"\"."
+  (if emacs-os-commander--away-flag
+      (propertize "   away" 'face 'warning
+                  'help-echo "Questions and notices go to your phone: /back")
+    ""))
 
 (defun emacs-os-commander--away-error (status json)
   "Return a line describing a failed away request with STATUS and JSON."
@@ -3121,18 +3214,18 @@ The buffer is not visiting a file; \\[write-file] saves it."
      "set the orchestrator's model from its next turn; alone, pick one" "[NAME]")
     ("/effort" emacs-os-commander--cmd-effort
      "set its effort (low ... max); alone, pick a level" "[LEVEL]")
-    ("/answer" emacs-os-commander--cmd-answer
-     "answer its question or permission prompt (needs a delegate token)")
-    ("/new" emacs-os-commander--cmd-new
-     "start a new conversation here; TEXT is its first message" "[TEXT]")
-    ("/compact" emacs-os-commander--cmd-compact
-     "compact the orchestrator's context")
-    ("/usage" emacs-os-commander--cmd-usage
-     "show how full its context is and how close its rate limits are")
     ("/mode" emacs-os-commander--cmd-mode
      "set its permission mode (needs a delegate token); alone, pick one" "[MODE]")
+    ("/usage" emacs-os-commander--cmd-usage
+     "show how full its context is and how close its rate limits are")
+    ("/compact" emacs-os-commander--cmd-compact
+     "compact the orchestrator's context")
+    ("/new" emacs-os-commander--cmd-new
+     "start a new conversation here; TEXT is its first message" "[TEXT]")
     ("/resume" emacs-os-commander--cmd-resume
      "switch to another of this directory's conversations; alone, pick one" "[ID]")
+    ("/answer" emacs-os-commander--cmd-answer
+     "answer its question or permission prompt (needs a delegate token)")
     ("/away" emacs-os-commander--cmd-away
      "tell Workbench you're away: its questions go to your phone")
     ("/back" emacs-os-commander--cmd-back
@@ -3143,7 +3236,8 @@ The buffer is not visiting a file; \\[write-file] saves it."
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
-ARGS, when present, is how `/help' shows the arguments.")
+ARGS, when present, is how `/help' shows the arguments.  The ones that
+need a delegate token say so; see `emacs-os-commander-user-token-login'.")
 
 (defun emacs-os-commander--cmd-help (&optional _arg)
   "Print the commander's own commands and its keys."
@@ -3165,7 +3259,11 @@ ARGS, when present, is how `/help' shows the arguments.")
               " M-p / M-n walk the history.\n"
               "  \\[emacs-os-commander-answer] answers its prompts, as /answer does.\n"
               "  From any buffer, M-x emacs-os-commander-send-region,"
-              " -send-buffer and -send-file ask about it.\n"))
+              " -send-buffer and -send-file ask about it.\n"
+              "  While it is hidden, the mode line counts unseen replies:"
+              " click it, or M-x emacs-os-commander-show-unseen.\n"
+              "  M-x emacs-os-commander-transcript-buffer shows the"
+              " conversation as Org.\n"))
      'font-lock-face 'emacs-os-commander-dim))))
 
 (defun emacs-os-commander--cmd-status (&optional _arg)
