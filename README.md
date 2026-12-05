@@ -73,6 +73,7 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
 | `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
 | `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
+| `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
@@ -80,6 +81,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 `/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's. `M-x emacs-os-commander-set-model` and `M-x emacs-os-commander-set-effort` do the same from anywhere. The header line shows the model and effort in force. With a Workbench from before this, they say so and change nothing.
 
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
+
+`/resume` switches the commander to another orchestrator conversation in its directory (Workbench 2.6.3 and later lists them, in `GET /api/v1/state`'s `threads`, while two or more can take a message). Typed alone it opens a minibuffer with completion: each conversation by its title, with what it waits on, its driver, and its last words and when, from the chat's recent rows; `current` is the directory's own. `/resume ID` takes a conversation's id or title. Workbench lets an agent token name a conversation (`thread` in `POST /api/v1/send`) only when its own request opened it or you lent it (`wb server token lend`), so listing and talking to the one picked need the optional delegate token (`wb server token add emacs-os-commander-as-user --as-user`, in `~/.authinfo` under the login `emacs-os-commander-as-user`): your lines go there as yours, and the commander says so when you switch. The header shows the conversation picked; `C-c C-c`, `/model` and `/effort` act on it too. `/resume current` goes back. `M-x emacs-os-commander-resume` does the same from anywhere.
 
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
