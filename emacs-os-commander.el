@@ -681,8 +681,9 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
                 (emacs-os-commander--wait buffer generation (or last after)
                                       started answered)))))))))))
 
-(defun emacs-os-commander--send (text)
-  "Send TEXT to the orchestrator and print its replies when they come."
+(defun emacs-os-commander--send (text &optional files)
+  "Send TEXT to the orchestrator and print its replies when they come.
+FILES is a list of upload ids to attach to it."
   (let ((buffer (current-buffer))
         (generation emacs-os-commander--generation)
         (started (current-time))
@@ -693,7 +694,8 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
          "POST" "/api/v1/send"
          `((text . ,text)
            (repo . ,(expand-file-name emacs-os-commander-directory))
-           (cid . ,cid))
+           (cid . ,cid)
+           ,@(when files `((files . ,(vconcat files)))))
          (lambda (status json)
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
@@ -1438,6 +1440,327 @@ the window clicked."
       (emacs-os-commander)))
   (emacs-os-commander--unseen-clear))
 
+;;;; Emacs context
+
+;; A region, a buffer or a file sent with a request.  Text that fits
+;; `emacs-os-commander-inline-limit' goes in the message, in a fenced
+;; block; longer text and files are stored first with PUT
+;; /api/v1/upload/<id>, and the send names them in its `files' (the
+;; driver gets each one's saved path).  The request then goes through
+;; comint like a typed line, so it enters the history and its replies
+;; come as any others.
+
+(defcustom emacs-os-commander-inline-limit 4000
+  "Most characters of a request sent with its text inline.
+A region or buffer whose request would be longer is uploaded and
+attached as a file instead.  Workbench takes at most 8000 characters
+in one message, so a larger value counts as 8000."
+  :type 'natnum)
+
+(defcustom emacs-os-commander-fence-languages
+  '((emacs-lisp-mode . "elisp")
+    (lisp-interaction-mode . "elisp")
+    (c++-mode . "cpp")
+    (js-mode . "javascript")
+    (fundamental-mode . ""))
+  "Language names of the fenced blocks sent, by major mode.
+A mode not listed is named after itself, less \"-ts\" and \"-mode\"."
+  :type '(alist :key-type symbol :value-type string))
+
+(defconst emacs-os-commander--message-limit 8000
+  "Most characters Workbench takes in one message.")
+
+(defvar emacs-os-commander--ask-history nil
+  "Minibuffer history of the requests sent with Emacs context.")
+
+(declare-function mailcap-extension-to-mime "mailcap" (extn))
+
+(defun emacs-os-commander--read-instruction (prompt)
+  "Read the request to send with some context, prompting with PROMPT."
+  (string-trim (read-string prompt nil 'emacs-os-commander--ask-history)))
+
+(defun emacs-os-commander--fence-language ()
+  "Return the language name of the current buffer's fenced blocks."
+  (or (alist-get major-mode emacs-os-commander-fence-languages)
+      (replace-regexp-in-string "\\(?:-ts\\)?-mode\\'" ""
+                                (symbol-name major-mode))))
+
+(defun emacs-os-commander--fence (text language)
+  "Return TEXT in a fenced block of LANGUAGE.
+The fence is longer than any run of backticks in TEXT."
+  (let ((longest 2)
+        (start 0))
+    (while (string-match "`+" text start)
+      (setq longest (max longest (- (match-end 0) (match-beginning 0)))
+            start (match-end 0)))
+    (let ((fence (make-string (1+ longest) ?`)))
+      (concat fence language "\n" text
+              (if (string-suffix-p "\n" text) "" "\n")
+              fence))))
+
+(defun emacs-os-commander--upload-name (name &optional suffix)
+  "Return NAME made a plain upload name, with SUFFIX before its extension.
+Workbench refuses a name that is a path; one without an extension
+gets \".txt\"."
+  (let* ((base (replace-regexp-in-string "[^[:alnum:]._-]+" "_"
+                                         (file-name-nondirectory name)))
+         (base (string-trim base "[_.]+" "_+"))
+         (base (if (string-empty-p base) "text" base))
+         (ext (or (file-name-extension base t) "")))
+    (concat (file-name-sans-extension base) suffix
+            (if (string-empty-p ext) ".txt" ext))))
+
+(defun emacs-os-commander--line (instruction label)
+  "Return the input line for INSTRUCTION about LABEL, as history keeps it."
+  (concat instruction (if (string-empty-p instruction) "" "  ")
+          "[" label "]"))
+
+(defun emacs-os-commander--message (instruction context)
+  "Return the message of INSTRUCTION followed by CONTEXT."
+  (if (string-empty-p instruction)
+      context
+    (concat instruction "\n\n" context)))
+
+(defun emacs-os-commander--text-request (instruction label what text name)
+  "Return the request for INSTRUCTION about TEXT: (LINE MESSAGE UPLOAD).
+LABEL names TEXT on the input line LINE, as \"region foo.el:3-9\";
+WHAT describes it in MESSAGE, as \"~/foo.el, lines 3-9\".  TEXT goes
+in MESSAGE in a fenced block when the whole fits
+`emacs-os-commander-inline-limit'; else UPLOAD is (NAME TYPE BYTES),
+TEXT stored as the file NAME, and MESSAGE says it is attached."
+  (let ((inline (emacs-os-commander--message
+                 instruction
+                 (format "From %s:\n%s" what
+                         (emacs-os-commander--fence
+                          text (emacs-os-commander--fence-language))))))
+    (if (<= (length inline) (min emacs-os-commander-inline-limit
+                                 emacs-os-commander--message-limit))
+        (list (emacs-os-commander--line instruction label) inline nil)
+      (list (emacs-os-commander--line instruction (concat label ", attached"))
+            (emacs-os-commander--message
+             instruction (format "%s is attached as %s." what name))
+            (list name "text/plain; charset=utf-8"
+                  (encode-coding-string text 'utf-8))))))
+
+(defun emacs-os-commander--upload-error (status json)
+  "Return a line describing a failed upload with STATUS and JSON."
+  (if (emacs-os-commander--old-workbench-p status json)
+      "This Workbench cannot take uploads yet"
+    (emacs-os-commander--error-text status json)))
+
+(defun emacs-os-commander--upload (upload callback)
+  "Store UPLOAD, a list (NAME TYPE BYTES), in Workbench's uploads.
+BYTES is a unibyte string.  CALLBACK gets the upload's id, or nil and
+a line saying why it was not stored."
+  (pcase-let ((`(,name ,type ,bytes) upload)
+              (id (format "cc-%x-%08x" (floor (float-time))
+                          (random #x100000000)))
+              (called nil))
+    (condition-case err
+        (let ((url-request-method "PUT")
+              ;; Unibyte headers, or url.el refuses the binary body.
+              (url-request-extra-headers
+               (append (emacs-os-commander--headers nil)
+                       `(("X-File-Name"
+                          . ,(encode-coding-string (url-hexify-string name)
+                                                   'utf-8))
+                         ("Content-Type" . ,(encode-coding-string type 'utf-8)))))
+              (url-request-data bytes)
+              (url-http-attempt-keepalives nil))
+          (url-retrieve
+           (concat emacs-os-commander-url "/api/v1/upload/" id)
+           (lambda (_status)
+             (pcase-let ((`(,status . ,json)
+                          (emacs-os-commander--parse-response)))
+               (kill-buffer (current-buffer))
+               (unless called
+                 (setq called t)
+                 (if (eql status 200)
+                     (funcall callback
+                              (or (alist-get 'id (alist-get 'upload json)) id))
+                   (funcall callback nil
+                            (emacs-os-commander--upload-error status json))))))
+           nil t t))
+      (error (unless called
+               (setq called t)
+               (funcall callback nil (error-message-string err)))))))
+
+(defun emacs-os-commander--send-attached (message upload)
+  "Send MESSAGE to the orchestrator, after storing UPLOAD if non-nil.
+UPLOAD is a list (NAME TYPE BYTES); the send attaches it."
+  (if (not upload)
+      (emacs-os-commander--send message)
+    (let ((buffer (current-buffer))
+          (generation emacs-os-commander--generation))
+      (emacs-os-commander--set-pending 1)
+      (emacs-os-commander--upload
+       upload
+       (lambda (id &optional why)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             ;; A cancel since drops the request, as it drops waits.
+             (when (= generation emacs-os-commander--generation)
+               (if (not id)
+                   (progn
+                     (emacs-os-commander--note why 'emacs-os-commander-error)
+                     (emacs-os-commander--finish buffer generation))
+                 (emacs-os-commander--set-pending -1)
+                 (emacs-os-commander--send message (list id)))))))))))
+
+(defun emacs-os-commander--submit (request)
+  "Show the commander and send REQUEST, a list (LINE MESSAGE UPLOAD).
+LINE goes in as if typed, so it enters the history; the orchestrator
+gets MESSAGE, with UPLOAD attached when non-nil.  Input typed but not
+sent yet stays at the prompt."
+  (pcase-let ((`(,line ,message ,upload) request)
+              (buffer (emacs-os-commander-buffer)))
+    (pop-to-buffer buffer)
+    (with-current-buffer buffer
+      (let* ((mark (process-mark (emacs-os-commander--process)))
+             (typed (buffer-substring-no-properties mark (point-max)))
+             (comint-input-sender
+              (lambda (_proc _input)
+                (emacs-os-commander--send-attached message upload))))
+        (delete-region mark (point-max))
+        (goto-char (point-max))
+        (insert line)
+        (comint-send-input)
+        (goto-char (point-max))
+        (insert typed)))))
+
+(defun emacs-os-commander--short-name ()
+  "Return the current buffer's file name without directory, or its name."
+  (if buffer-file-name
+      (file-name-nondirectory buffer-file-name)
+    (buffer-name)))
+
+(defun emacs-os-commander--long-name ()
+  "Return the current buffer's file name, abbreviated, or its name."
+  (if buffer-file-name
+      (abbreviate-file-name buffer-file-name)
+    (format "buffer %s" (buffer-name))))
+
+;;;###autoload
+(defun emacs-os-commander-send-region (start end &optional instruction)
+  "Ask the orchestrator INSTRUCTION about the text from START to END.
+The text goes with its file name, its line numbers and a fenced block
+in the major mode's language; past `emacs-os-commander-inline-limit'
+it is attached as a file instead.  Interactively, send the region and
+read INSTRUCTION in the minibuffer.  The request shows in the
+commander like a typed line, and enters its history."
+  (interactive
+   (if (use-region-p)
+       (list (region-beginning) (region-end))
+     (user-error "No region: mark the text to send first")))
+  (let* ((instruction (or instruction
+                          (emacs-os-commander--read-instruction
+                           "Ask about region: ")))
+         (beg (min start end))
+         (fin (max start end))
+         (first (line-number-at-pos beg t))
+         ;; A region ending at a line's start ends on the line before.
+         (last (line-number-at-pos
+                (if (and (> fin beg)
+                         (save-excursion (goto-char fin) (bolp)))
+                    (1- fin)
+                  fin)
+                t))
+         (lines (if (= first last)
+                    (number-to-string first)
+                  (format "%d-%d" first last)))
+         (short (emacs-os-commander--short-name)))
+    (when (use-region-p)
+      (deactivate-mark))
+    (emacs-os-commander--submit
+     (emacs-os-commander--text-request
+      instruction
+      (format "region %s:%s" short lines)
+      (format "%s, %s %s" (emacs-os-commander--long-name)
+              (if (= first last) "line" "lines") lines)
+      (buffer-substring-no-properties beg fin)
+      (emacs-os-commander--upload-name short (concat "-" lines))))))
+
+;;;###autoload
+(defun emacs-os-commander-send-buffer (&optional instruction)
+  "Ask the orchestrator INSTRUCTION about the whole current buffer.
+The text goes as by `emacs-os-commander-send-region', unsaved changes
+included.  Interactively, read INSTRUCTION in the minibuffer."
+  (interactive)
+  (let ((instruction (or instruction
+                         (emacs-os-commander--read-instruction
+                          "Ask about buffer: ")))
+        (short (emacs-os-commander--short-name)))
+    (emacs-os-commander--submit
+     (emacs-os-commander--text-request
+      instruction
+      (format "buffer %s" short)
+      (concat (emacs-os-commander--long-name)
+              (if (and buffer-file-name (buffer-modified-p))
+                  " (with unsaved changes)"
+                ""))
+      (save-restriction
+        (widen)
+        (buffer-substring-no-properties (point-min) (point-max)))
+      (emacs-os-commander--upload-name short)))))
+
+(defun emacs-os-commander--upload-limit ()
+  "Return the most bytes this Workbench takes in one file, or nil.
+Nil when the chat does not say: the upload's own answer tells then."
+  (pcase-let* ((`(,status . ,json)
+                (emacs-os-commander--request-now "/api/v1/state"))
+               (limits (and (eql status 200) (alist-get 'uploads json)))
+               (sizes (seq-filter #'natnump
+                                  (list (alist-get 'file limits)
+                                        (alist-get 'message limits)))))
+    (and sizes (apply #'min sizes))))
+
+(defun emacs-os-commander--check-file (file)
+  "Signal a `user-error' unless FILE can be attached to a request."
+  (unless (and (file-regular-p file) (file-readable-p file))
+    (user-error "Cannot attach %s: not a readable file"
+                (abbreviate-file-name file)))
+  (let ((size (file-attribute-size (file-attributes file)))
+        (limit (emacs-os-commander--upload-limit)))
+    (when (and limit (> size limit))
+      (user-error "%s is %s; this Workbench takes files up to %s"
+                  (file-name-nondirectory file)
+                  (file-size-human-readable size nil " " "B")
+                  (file-size-human-readable limit nil " " "B")))))
+
+(defun emacs-os-commander--file-type (file)
+  "Return the media type of FILE, guessed from its extension."
+  (require 'mailcap)
+  (let ((ext (file-name-extension file)))
+    (or (and ext (mailcap-extension-to-mime ext))
+        "application/octet-stream")))
+
+(defun emacs-os-commander--file-bytes (file)
+  "Return the contents of FILE as a unibyte string."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+;;;###autoload
+(defun emacs-os-commander-send-file (file &optional instruction)
+  "Ask the orchestrator INSTRUCTION about FILE, attached to the request.
+Any file the Workbench takes goes, images too.  Interactively, read
+FILE, then INSTRUCTION, in the minibuffer."
+  (interactive
+   (list (read-file-name "Attach file: " nil buffer-file-name t)))
+  (let ((file (expand-file-name file)))
+    (emacs-os-commander--check-file file)
+    (let* ((name (file-name-nondirectory file))
+           (instruction (or instruction
+                            (emacs-os-commander--read-instruction
+                             (format "Ask about %s: " name)))))
+      (emacs-os-commander--submit
+       (list (emacs-os-commander--line instruction (format "file %s" name))
+             (emacs-os-commander--message
+              instruction (format "Attached: %s" (abbreviate-file-name file)))
+             (list name (emacs-os-commander--file-type file)
+                   (emacs-os-commander--file-bytes file)))))))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -1475,7 +1798,9 @@ ARGS, when present, is how `/help' shows the arguments.")
               "  \\<emacs-os-commander-mode-map>\\[emacs-os-commander-interrupt]"
               " interrupts it (Escape too, while it thinks);"
               " M-p / M-n walk the history.\n"
-              "  \\[emacs-os-commander-answer] answers its prompts, as /answer does.\n"))
+              "  \\[emacs-os-commander-answer] answers its prompts, as /answer does.\n"
+              "  From any buffer, M-x emacs-os-commander-send-region,"
+              " -send-buffer and -send-file ask about it.\n"))
      'font-lock-face 'emacs-os-commander-dim))))
 
 (defun emacs-os-commander--cmd-status (&optional _arg)

@@ -86,6 +86,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 
 While the commander is hidden (say with `emacs-os-commander-toggle` on F12), replies keep coming. Each reply, error or question the orchestrator waits on you with counts as unseen, and every buffer's mode line shows the count, `◆ 2` (red when an error is among them). Click it, or `M-x emacs-os-commander-show-unseen`, to show the commander; it clears as soon as the commander shows in a window. With `emacs-os-commander-notify` set to `desktop` or `both`, a desktop notification (over D-Bus) says the same, and clicking it shows the commander.
 
+To ask about something in Emacs, send it with the request from any buffer: `M-x emacs-os-commander-send-region` (the region, with its file name, its line numbers and a fenced block in the major mode's language), `M-x emacs-os-commander-send-buffer` (the whole buffer, unsaved changes included) and `M-x emacs-os-commander-send-file` (any file, images too, attached as it is). Each asks for the request in the minibuffer (`Ask about region: `), shows the commander and sends it as if you had typed it: a short line such as `Explain this  [region foo.el:12-30]` goes in, enters the history and gets its replies like any other. Text whose request would run past `emacs-os-commander-inline-limit` characters, and every file, goes to Workbench's uploads first (`PUT /api/v1/upload/<id>`) and is attached to the send (its `files`); the orchestrator gets the saved file's path. A file over the Workbench's upload limit is refused before anything is sent, and a Workbench without uploads says so. Recalled from the history, the short line is sent as text alone, without what it was about.
+
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
 ## Options
@@ -104,6 +106,8 @@ The header line follows Workbench's event stream: a green light and the orchestr
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |
 | `emacs-os-commander-notify` | `mode-line` | How to tell of replies while the commander is hidden: `mode-line`, `desktop`, `both` or `nil` |
+| `emacs-os-commander-inline-limit` | `4000` | Most characters of a request with its text inline; more goes as an attached file (at most 8000 count) |
+| `emacs-os-commander-fence-languages` | elisp, cpp, javascript | A fenced block's language by major mode; other modes are named after themselves |
 
 ## How it works
 
