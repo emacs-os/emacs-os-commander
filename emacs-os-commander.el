@@ -732,11 +732,11 @@ REPORT is called with the line to show and non-nil when it failed."
           (funcall report (emacs-os-commander--driver-error status json) t)
         (let ((driver (alist-get 'driver json)))
           (emacs-os-commander--set-driver-info driver)
+          ;; Either may be null: nothing set and nothing reported yet.
           (funcall report
-                   (concat (format "Model: %s" (alist-get 'model driver))
-                           (and (alist-get 'effort driver)
-                                (format " · effort: %s" (alist-get 'effort driver)))
-                           ", from the next turn")
+                   (format "Model: %s · effort: %s, from the next turn"
+                           (or (alist-get 'model driver) "default")
+                           (or (alist-get 'effort driver) "default"))
                    nil))))))
 
 (defun emacs-os-commander--set-driver (fields report)

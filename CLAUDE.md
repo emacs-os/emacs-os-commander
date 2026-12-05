@@ -52,3 +52,12 @@ repository's own `emacs-os-commander.el`) goes to Workbench agents as usual in
 workbench mode. The `~/.emacs.d` rules (propose first, never commit unasked)
 hold there, and for this package too: it follows the GNU Emacs Lisp
 conventions in `~/.emacs.d/CLAUDE.md`, and the README documents its setup.
+
+Keep `/help` current with every change to the commands or keys. It is
+built from `emacs-os-commander--commands` (NAME, FUNCTION, HELP, and ARGS
+when the command takes some, shown as `/model [NAME]`), and its last lines,
+in `emacs-os-commander--cmd-help`, name the keys (the interrupt key comes
+from the keymap). A new or changed command or key updates that table or
+those lines, the README's Usage section, and the cheat sheet above the
+package in `~/.emacs.d/modules/init-ai.el`. Print `/help` in a throwaway
+Emacs to check it before handing back.
