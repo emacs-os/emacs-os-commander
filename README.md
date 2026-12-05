@@ -81,6 +81,7 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back |
 | `/away` | Tell Workbench you are away from the computer: its questions and notices go to your phone |
 | `/back` | Tell Workbench you are back at the computer |
+| `/save [FILE]` | Save the conversation to `FILE`: Org when it ends in `.org`, plain text otherwise; `/save` alone writes a dated `.org` file |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
@@ -116,6 +117,8 @@ To ask about something in Emacs, send it with the request from any buffer: `M-x 
 
 The delegate token is a second line in `~/.authinfo` with the login `emacs-os-commander-as-user` (`emacs-os-commander-user-token-login`), made with `wb server token add emacs-os-commander-as-user --as-user`. It speaks as you, so the commander uses it only for what Workbench keeps from agent tokens.
 
+`/save` writes the conversation shown in the commander to a file, read from the buffer itself (nothing is asked of Workbench). As Org, each request is a heading (`* λ play some music`), its reply follows it (bullets as `-`, code as `~code~`, bold as `*bold*`) and notes are plain lines; any name not ending in `.org` gets the text as shown. The banner, the `/save` line itself and anything typed but not sent are left out. `/save` alone writes `emacs-os-commander-YYYY-MM-DD-HHMM.org` in `emacs-os-commander-transcript-directory` (`~/` by default); a relative `FILE` goes there too, and a directory gets the dated name inside it. An existing file is overwritten only when you say yes. `M-x emacs-os-commander-save-transcript` does the same from anywhere and asks for the file name, and `M-x emacs-os-commander-transcript-buffer` shows the Org text in a buffer without saving it (`C-x C-w` saves it).
+
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
 While a reply is pending, the header line says what the orchestrator is doing after the spinner, in place of "thinking", cut to fit the window, with how long it has been at it: `waiting on you: a permission for Bash (make test) · 8s` while a dialog waits in its terminal (the listener's `waiting`, when it works in the commander's directory), the line Workbench's event stream sends as an `activity` event (`editing init-ai.el`, `running tests`; a Workbench that sends none shows "thinking" as before), or the tasks running in a conversation Workbench runs for the commander (`thread_state`). It comes only from the event stream and the replies the commander already waits for, never from extra requests, and clears when the reply finishes, `/cancel` runs or `C-c C-c` interrupts.
@@ -133,6 +136,7 @@ While a reply is pending, the header line says what the orchestrator is doing af
 | `emacs-os-commander-tmux-session` | `"emacs-os-commander"` | The orchestrator's tmux session |
 | `emacs-os-commander-buffer-name` | `"*emacs-os commander*"` | The buffer's name |
 | `emacs-os-commander-prompt` | `"λ "` | The prompt |
+| `emacs-os-commander-transcript-directory` | `"~/"` | Where `/save` puts transcripts |
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |
