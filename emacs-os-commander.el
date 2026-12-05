@@ -213,7 +213,11 @@ CALLBACK gets STATUS (an integer, or nil when the connection failed)
 and the response's JSON."
   (let ((url-request-method method)
         (url-request-extra-headers
-         `(("Authorization" . ,(concat "Bearer " (emacs-os-commander--token)))
+         ;; Unibyte, or url.el refuses a request whose body has non-ASCII
+         ;; bytes: auth-source returns the token as a multibyte string.
+         `(("Authorization" . ,(encode-coding-string
+                                (concat "Bearer " (emacs-os-commander--token))
+                                'utf-8))
            ,@(when body '(("Content-Type" . "application/json")))))
         (url-request-data
          (when body (encode-coding-string (json-serialize body) 'utf-8)))
@@ -680,6 +684,9 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
   (let ((inhibit-read-only t))
     (erase-buffer))
   (emacs-os-commander--insert-banner)
+  ;; `erase-buffer' left the process mark before the banner; output and
+  ;; the next input start after it.
+  (set-marker (process-mark (emacs-os-commander--process)) (point))
   (emacs-os-commander--emit ""))
 
 (defun emacs-os-commander--input-sender (_proc input)

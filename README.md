@@ -1,5 +1,7 @@
 # emacs-os commander
 
+![The emacs-os commander at startup, waiting at its λ prompt](screenshots/commander.png)
+
 Talk to an AI from Emacs's startup screen, the way you talk to a shell.
 
 The emacs-os commander is a comint buffer, like `M-x shell`, whose other end is an AI orchestrator. Type a line, press RET, and the answer comes back like a command's output. The orchestrator can drive the same Emacs you are looking at (through [emacs-os-mcp](https://github.com/emacs-os/emacs-os-mcp)), so "play some music" or "open my mail" happens on your screen while you watch.
