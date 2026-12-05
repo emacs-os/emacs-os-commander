@@ -4301,7 +4301,8 @@ It takes `emacs-os-commander-drop-down-duration' seconds, easing out."
   "Slide the drop-down showing BUFFER in over the selected frame."
   (let* ((parent (emacs-os-commander--root-frame))
          (frame emacs-os-commander--drop-frame))
-    (unless (and (frame-live-p frame) (eq (frame-parent frame) parent))
+    (unless (and (frame-live-p frame) (eq (frame-parent frame) parent)
+                 (frame-visible-p frame))
       (when (frame-live-p frame)
         (delete-frame frame))
       (setq frame (emacs-os-commander--drop-make parent buffer)
@@ -4315,10 +4316,16 @@ It takes `emacs-os-commander-drop-down-duration' seconds, easing out."
     (emacs-os-commander--drop-slide frame 0)))
 
 (defun emacs-os-commander--drop-hide (frame)
-  "Give the focus back to FRAME's parent and slide FRAME away."
+  "Give the focus back to FRAME's parent, slide FRAME away and delete it.
+Deleted, not made invisible: on pgtk a child frame made invisible does
+not show again, and a new one costs little, since the buffer stays."
   (select-frame-set-input-focus (frame-parent frame))
-  (emacs-os-commander--drop-slide frame (- (frame-outer-height frame))
-                                  (lambda () (make-frame-invisible frame))))
+  (emacs-os-commander--drop-slide
+   frame (- (frame-outer-height frame))
+   (lambda ()
+     (when (eq frame emacs-os-commander--drop-frame)
+       (setq emacs-os-commander--drop-frame nil))
+     (delete-frame frame))))
 
 (defun emacs-os-commander--drop-side-window (buffer)
   "Show BUFFER in a side window across the top, or put it away.
