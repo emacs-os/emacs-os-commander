@@ -84,6 +84,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 
 `/answer` (or `C-c C-a`, or `M-x emacs-os-commander-answer` from anywhere) answers the orchestrator's questions and permission prompts as you, so you need not attach to its terminal. Workbench keeps prompts from agent tokens, so this takes a delegate token, which speaks as you: make one with `wb server token add emacs-os-commander-as-user --as-user` and save it in `~/.authinfo` as in Setup, with login `emacs-os-commander-as-user` (`emacs-os-commander-user-token-login`). Workbench lists a prompt only while its web app's Settings, under Web app, has *Answer prompts here* on (`wb server answers on`; workbench 2.6.3 or later). With all that, the commander follows Workbench's state under the delegate token and notes each new prompt of this directory's conversation once, for example `Permission: Bash rm -rf build -- /answer`, with its whole text; the header line counts the ones open. It never opens the minibuffer by itself. `/answer` reads the open prompts (`GET /api/v1/state`), lets you pick one when there are several, and asks: a permission is allowed once or rejected (Workbench leaves Always to the terminal, and a prompt too long to show in full can only be rejected from here); a question offers its options, several where it takes several (comma between), and your own text where it allows it. The answer goes to `POST /api/v1/ask`, which Workbench records as given through the delegate token. A prompt answered meanwhile in the terminal, or one a headless conversation already closed, is refused, and the commander says why. Without a delegate token, when the orchestrator waits on you the commander says so once, with the `tmux attach` command to answer in its terminal.
 
+While the commander is hidden (say with `emacs-os-commander-toggle` on F12), replies keep coming. Each reply, error or question the orchestrator waits on you with counts as unseen, and every buffer's mode line shows the count, `◆ 2` (red when an error is among them). Click it, or `M-x emacs-os-commander-show-unseen`, to show the commander; it clears as soon as the commander shows in a window. With `emacs-os-commander-notify` set to `desktop` or `both`, a desktop notification (over D-Bus) says the same, and clicking it shows the commander.
+
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
 ## Options
@@ -101,6 +103,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |
+| `emacs-os-commander-notify` | `mode-line` | How to tell of replies while the commander is hidden: `mode-line`, `desktop`, `both` or `nil` |
 
 ## How it works
 

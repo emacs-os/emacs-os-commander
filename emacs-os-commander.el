@@ -338,7 +338,10 @@ for what Workbench keeps from agent tokens."
   "Print TEXT as a one-line note in FACE (default `emacs-os-commander-dim')."
   (emacs-os-commander--emit
    (concat (propertize text 'font-lock-face (or face 'emacs-os-commander-dim))
-           "\n")))
+           "\n"))
+  (when (eq face 'emacs-os-commander-error)
+    ;; A retried error prints again; it counts once.
+    (emacs-os-commander--notify-unseen text t t)))
 
 (defun emacs-os-commander--fontify-inline (line)
   "Return LINE with `code' and **bold** spans propertized."
@@ -393,7 +396,8 @@ for what Workbench keeps from agent tokens."
                                  (emacs-os-commander--driver-label
                                   (alist-get 'driver reply))
                                  (float-time (time-since started)))
-                         'font-lock-face 'emacs-os-commander-dim)))))
+                         'font-lock-face 'emacs-os-commander-dim)))
+    (emacs-os-commander--notify-unseen text)))
 
 ;;;; Header line
 
@@ -965,7 +969,9 @@ Like `emacs-os-commander--report-note', for a prompt already up."
         (unless (member id emacs-os-commander--asks-seen)
           (push id emacs-os-commander--asks-seen)
           (emacs-os-commander--async-note (emacs-os-commander--ask-note ask)
-                                          'warning))))
+                                          'warning)
+          (emacs-os-commander--notify-unseen
+           (emacs-os-commander--ask-summary ask)))))
     ;; Answered, settled and gone prompts leave the list, and their ids.
     (setq emacs-os-commander--asks-seen
           (seq-filter (lambda (id)
@@ -1216,6 +1222,8 @@ With a delegate token the prompt's own note, or /answer, does."
    ((or replies emacs-os-commander--waiting-noted-flag))
    (t
     (setq emacs-os-commander--waiting-noted-flag t)
+    (emacs-os-commander--notify-unseen
+     "The orchestrator waits on you: a question in its terminal" nil t)
     (cond
      ((not (emacs-os-commander--user-token-p))
       (emacs-os-commander--note
@@ -1238,6 +1246,197 @@ question takes its options, or your own text where it allows it."
   (interactive)
   (with-current-buffer (emacs-os-commander-buffer)
     (emacs-os-commander--answer #'emacs-os-commander--report-message)))
+
+;;;; Unseen replies
+
+;; Replies and errors keep coming while the commander is hidden (say by
+;; `emacs-os-commander-toggle').  Each one counts as unseen until the
+;; buffer shows in a window again; the count sits in every mode line,
+;; through `global-mode-string', and may raise a desktop notification.
+;; The buffer's own `window-buffer-change-functions' clears it.
+
+(defcustom emacs-os-commander-notify 'mode-line
+  "How to tell of replies that arrive while the commander is hidden.
+`mode-line' shows their count in every mode line (click it to show
+the commander), `desktop' raises a desktop notification, when Emacs
+has D-Bus, `both' does both, and nil does neither.  Errors count
+too."
+  :type '(choice (const :tag "Count in the mode line" mode-line)
+                 (const :tag "Desktop notification" desktop)
+                 (const :tag "Both" both)
+                 (const :tag "Neither" nil)))
+
+(defvar emacs-os-commander--unseen 0
+  "Number of items that arrived while the commander was hidden.")
+
+(defvar emacs-os-commander--unseen-last nil
+  "One line of the last unseen item, or nil.")
+
+(defvar emacs-os-commander--unseen-failed nil
+  "Non-nil means an error is among the unseen items.")
+
+(defvar emacs-os-commander--unseen-notification nil
+  "Id of the desktop notification about the unseen items, or nil.")
+
+(defvar emacs-os-commander--unseen-mode-line
+  '(:eval (emacs-os-commander--unseen-indicator))
+  "Mode line construct of the unseen count, put in `global-mode-string'.")
+(put 'emacs-os-commander--unseen-mode-line 'risky-local-variable t)
+
+(defvar emacs-os-commander--unseen-map
+  (make-mode-line-mouse-map 'mouse-1 #'emacs-os-commander-show-unseen)
+  "Keymap of the unseen count in the mode line.")
+
+(declare-function notifications-notify "notifications" (&rest params))
+(declare-function notifications-close-notification "notifications"
+                  (id &optional bus))
+
+(defun emacs-os-commander--notify-by-p (way)
+  "Return t if `emacs-os-commander-notify' asks for WAY.
+WAY is `mode-line' or `desktop'."
+  (and (memq emacs-os-commander-notify (list way 'both)) t))
+
+(defun emacs-os-commander--visible-p ()
+  "Return t if the commander buffer shows in a window of a visible frame."
+  (let ((buffer (if (derived-mode-p 'emacs-os-commander-mode)
+                    (current-buffer)
+                  (get-buffer emacs-os-commander-buffer-name))))
+    (and buffer (get-buffer-window buffer 'visible) t)))
+
+(defun emacs-os-commander--unseen-line (text)
+  "Return the first line of TEXT, trimmed and shortened for a hint."
+  (truncate-string-to-width
+   (car (split-string (string-trim (or text "")) "\n")) 80 nil nil t))
+
+(defun emacs-os-commander--unseen-indicator ()
+  "Return the mode line text of the unseen count, or nil when none."
+  (when (and (> emacs-os-commander--unseen 0)
+             (emacs-os-commander--notify-by-p 'mode-line))
+    (concat
+     " "
+     (propertize (format "◆ %d" emacs-os-commander--unseen)
+                 'face (if emacs-os-commander--unseen-failed
+                           'emacs-os-commander-error
+                         'emacs-os-commander-accent)
+                 'mouse-face 'mode-line-highlight
+                 'local-map emacs-os-commander--unseen-map
+                 'help-echo (format "%d unseen in the emacs-os commander; last: %s\nmouse-1: show it"
+                                    emacs-os-commander--unseen
+                                    emacs-os-commander--unseen-last))
+     " ")))
+
+(defun emacs-os-commander--markup-escape (text)
+  "Return TEXT with the characters that notification markup uses escaped."
+  (replace-regexp-in-string
+   "[&<>]" (lambda (c) (pcase c ("&" "&amp;") ("<" "&lt;") (_ "&gt;")))
+   text t t))
+
+(defun emacs-os-commander--notification-action (_id _key)
+  "Raise Emacs and show the commander: its desktop notification was clicked."
+  (ignore-errors (select-frame-set-input-focus (selected-frame)))
+  (emacs-os-commander-show-unseen))
+
+(defun emacs-os-commander--notification-closed (id _reason)
+  "Forget the desktop notification ID, closed by its server or the user."
+  (when (eql id emacs-os-commander--unseen-notification)
+    (setq emacs-os-commander--unseen-notification nil)))
+
+(defun emacs-os-commander--notify-desktop (text)
+  "Raise the desktop notification about the unseen items, ending in TEXT.
+It replaces the one raised before, so one notification shows the
+count.  Do nothing when Emacs has no D-Bus."
+  (when (and (featurep 'dbusbind) (require 'notifications nil t))
+    (condition-case err
+        (setq emacs-os-commander--unseen-notification
+              (notifications-notify
+               :title (format "emacs-os commander: %d unseen"
+                              emacs-os-commander--unseen)
+               :body (emacs-os-commander--markup-escape
+                      (truncate-string-to-width (string-trim text) 300 nil nil t))
+               :replaces-id emacs-os-commander--unseen-notification
+               :actions '("default" "Show the commander")
+               :on-action #'emacs-os-commander--notification-action
+               :on-close #'emacs-os-commander--notification-closed))
+      (error (message "No desktop notification: %s" (error-message-string err))))))
+
+(defun emacs-os-commander--notify-unseen (text &optional failed once)
+  "Count TEXT as unseen unless the commander buffer is visible.
+For replies, errors and anything else the owner should not miss while
+the commander is hidden.  FAILED non-nil marks TEXT as an error.  ONCE
+non-nil skips TEXT when it repeats the last unseen item, as a retried
+error does.  Return t if TEXT was counted."
+  (let ((line (emacs-os-commander--unseen-line text)))
+    (when (and emacs-os-commander-notify
+               (not (emacs-os-commander--visible-p))
+               (not (and once (> emacs-os-commander--unseen 0)
+                         (equal line emacs-os-commander--unseen-last))))
+      (setq emacs-os-commander--unseen (1+ emacs-os-commander--unseen)
+            emacs-os-commander--unseen-last line
+            emacs-os-commander--unseen-failed
+            (or failed emacs-os-commander--unseen-failed))
+      (force-mode-line-update t)
+      (when (emacs-os-commander--notify-by-p 'desktop)
+        (emacs-os-commander--notify-desktop (or text "")))
+      t)))
+
+(defun emacs-os-commander--unseen-clear ()
+  "Forget the unseen items and close their desktop notification."
+  (let ((id emacs-os-commander--unseen-notification)
+        (count emacs-os-commander--unseen))
+    (setq emacs-os-commander--unseen 0
+          emacs-os-commander--unseen-last nil
+          emacs-os-commander--unseen-failed nil
+          emacs-os-commander--unseen-notification nil)
+    (when (and id (fboundp 'notifications-close-notification))
+      (ignore-errors (notifications-close-notification id)))
+    (when (> count 0)
+      (force-mode-line-update t))))
+
+(defun emacs-os-commander--seen (window)
+  "Clear the unseen count when WINDOW shows the commander.
+For the commander buffer's own `window-buffer-change-functions'."
+  (when (and (> emacs-os-commander--unseen 0)
+             (window-live-p window)
+             (eq (window-buffer window) (current-buffer))
+             (eq (frame-visible-p (window-frame window)) t))
+    (emacs-os-commander--unseen-clear)))
+
+(defun emacs-os-commander--unseen-install ()
+  "Put the unseen count in every mode line; clear it when shown.
+Call in the commander buffer."
+  (add-hook 'window-buffer-change-functions #'emacs-os-commander--seen nil t)
+  (let ((entry 'emacs-os-commander--unseen-mode-line)
+        (old global-mode-string))
+    (unless (and (consp old) (memq entry old))
+      ;; A list that starts with a symbol would read as a conditional:
+      ;; keep any other value whole, as an element of a new list.
+      (setq global-mode-string
+            (if (and (consp old) (stringp (car old)))
+                (append old (list entry))
+              (delq nil (list "" old entry)))))))
+
+(defun emacs-os-commander--unseen-uninstall ()
+  "Take the unseen count out of the mode lines and forget it."
+  (when (consp global-mode-string)
+    (setq global-mode-string
+          (delq 'emacs-os-commander--unseen-mode-line global-mode-string)))
+  (emacs-os-commander--unseen-clear))
+
+(defun emacs-os-commander-show-unseen (&optional event)
+  "Show the commander, where the unseen replies wait, and clear their count.
+EVENT is a click on the count in a mode line: the commander shows in
+the window clicked."
+  (interactive (list (and (mouse-event-p last-nonmenu-event)
+                          last-nonmenu-event)))
+  (let ((clicked (and event (posn-window (event-start event)))))
+    (when (window-live-p clicked)
+      (select-window clicked)))
+  (let* ((buffer (emacs-os-commander-buffer))
+         (window (get-buffer-window buffer 'visible)))
+    (if window
+        (select-window window)
+      (emacs-os-commander)))
+  (emacs-os-commander--unseen-clear))
 
 ;;;; Commands typed at the prompt
 
@@ -1493,9 +1692,11 @@ its questions and permission prompts, with a delegate token.
   (add-hook 'kill-buffer-hook #'emacs-os-commander--on-kill nil t))
 
 (defun emacs-os-commander--on-kill ()
-  "Save the history, stop the spinner and the stream when the buffer goes."
+  "Save the history, stop the spinner and the stream when the buffer goes.
+The unseen count leaves the mode lines too."
   (emacs-os-commander--stream-close)
   (emacs-os-commander--asks-stream-close)
+  (emacs-os-commander--unseen-uninstall)
   (when emacs-os-commander--spinner-timer
     (cancel-timer emacs-os-commander--spinner-timer))
   (when emacs-os-commander-history-file
@@ -1510,6 +1711,7 @@ its questions and permission prompts, with a delegate token.
       (emacs-os-commander--insert-banner)
       (set-marker (process-mark proc) (point))
       (emacs-os-commander--emit ""))
+    (emacs-os-commander--unseen-install)
     (emacs-os-commander--stream-open buffer)
     (emacs-os-commander--asks-stream-open buffer)))
 
