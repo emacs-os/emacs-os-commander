@@ -206,19 +206,45 @@ JSON is an alist, or nil when the body is not JSON."
                                       :null-object nil :false-object nil))))
     (cons status json)))
 
+(defun emacs-os-commander--headers (body)
+  "Return the headers of a request; BODY non-nil means it sends JSON."
+  ;; Unibyte, or url.el refuses a request whose body has non-ASCII
+  ;; bytes: auth-source returns the token as a multibyte string.
+  `(("Authorization" . ,(encode-coding-string
+                         (concat "Bearer " (emacs-os-commander--token))
+                         'utf-8))
+    ,@(when body '(("Content-Type" . "application/json")))))
+
+(defun emacs-os-commander--request-now (path)
+  "GET PATH and return (STATUS . JSON) at once.
+STATUS is nil when the chat did not answer within a few seconds.  For
+what a prompt needs before it opens; the chat runs on this machine."
+  (let* ((url-request-method "GET")
+         (url-request-extra-headers (emacs-os-commander--headers nil))
+         (url-http-attempt-keepalives nil)
+         (buffer (ignore-errors
+                   (url-retrieve-synchronously
+                    (concat emacs-os-commander-url path) t t 5))))
+    (if (not buffer)
+        (cons nil nil)
+      (with-current-buffer buffer
+        (prog1 (emacs-os-commander--parse-response)
+          (kill-buffer buffer))))))
+
+(defun emacs-os-commander--old-workbench-p (status json)
+  "Return t if STATUS and JSON say this Workbench lacks the route.
+Workbench answers an unknown route with 404 not_found."
+  (and (eql status 404)
+       (member (alist-get 'code json) '(nil "not_found"))
+       t))
+
 (defun emacs-os-commander--request (method path body callback)
   "Send METHOD to PATH with JSON BODY and call CALLBACK when answered.
 PATH is relative to `emacs-os-commander-url'.  BODY is an alist or nil.
 CALLBACK gets STATUS (an integer, or nil when the connection failed)
 and the response's JSON."
   (let ((url-request-method method)
-        (url-request-extra-headers
-         ;; Unibyte, or url.el refuses a request whose body has non-ASCII
-         ;; bytes: auth-source returns the token as a multibyte string.
-         `(("Authorization" . ,(encode-coding-string
-                                (concat "Bearer " (emacs-os-commander--token))
-                                'utf-8))
-           ,@(when body '(("Content-Type" . "application/json")))))
+        (url-request-extra-headers (emacs-os-commander--headers body))
         (url-request-data
          (when body (encode-coding-string (json-serialize body) 'utf-8)))
         (url-http-attempt-keepalives nil)
@@ -320,11 +346,11 @@ and the response's JSON."
 
 (defun emacs-os-commander--driver-label (driver)
   "Return a short label for DRIVER, an alist from the chat API."
-  (let ((tool (alist-get 'tool driver))
-        (model (alist-get 'model driver)))
-    (cond ((and tool model) (format "%s · %s" tool model))
-          (tool tool)
-          (t "orchestrator"))))
+  (let ((parts (delq nil (mapcar (lambda (key) (alist-get key driver))
+                                 '(tool model effort)))))
+    (if parts
+        (mapconcat (lambda (part) (format "%s" part)) parts " · ")
+      "orchestrator")))
 
 (defun emacs-os-commander--print-reply (reply started)
   "Print REPLY, a row from the chat API, for a request sent at STARTED."
@@ -439,14 +465,25 @@ orchestrator: a way in when the chat is not enough."
             ((string-prefix-p "data:" line)
              (setq data (concat (and data (concat data "\n"))
                                 (string-trim-left (substring line 5)))))))
-    (when (and (member type '("state" "patch")) data)
+    (when (and (member type '("state" "patch" "driver")) data)
       (let ((json (ignore-errors
                     (json-parse-string data :object-type 'alist
                                        :array-type 'list :null-object nil
                                        :false-object nil))))
-        (when (and json (assq 'listener json))
-          (with-current-buffer buffer
-            (emacs-os-commander--set-listener (alist-get 'listener json))))))))
+        (with-current-buffer buffer
+          (cond ((null json))
+                ((equal type "driver")
+                 (emacs-os-commander--set-driver-info
+                  (or (alist-get 'driver json) json)))
+                ((assq 'listener json)
+                 (emacs-os-commander--set-listener
+                  (alist-get 'listener json)))))))))
+
+(defun emacs-os-commander--set-driver-info (driver)
+  "Record DRIVER, the orchestrator's tool, model and effort, and redraw."
+  (when emacs-os-commander--listener
+    (setf (alist-get 'driver emacs-os-commander--listener) driver)
+    (force-mode-line-update)))
 
 (defun emacs-os-commander--stream-filter (proc string)
   "Read STRING from the event stream PROC and apply each whole event."
@@ -636,6 +673,133 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
        (emacs-os-commander--note (error-message-string err) 'emacs-os-commander-error)
        (emacs-os-commander--finish buffer generation)))))
 
+;;;; Model and effort
+
+(defun emacs-os-commander--driver-path ()
+  "Return the chat path of this directory's orchestrator driver."
+  (concat "/api/v1/driver?repo="
+          (url-hexify-string (expand-file-name emacs-os-commander-directory))))
+
+(defun emacs-os-commander--driver-error (status json)
+  "Return a line describing a failed driver request with STATUS and JSON."
+  (if (emacs-os-commander--old-workbench-p status json)
+      "This Workbench cannot set the model or effort yet"
+    (emacs-os-commander--error-text status json)))
+
+(defun emacs-os-commander--driver-choices ()
+  "Return the chat's answer about the driver: current values and choices.
+Signal a `user-error' when the chat cannot give it."
+  (pcase-let ((`(,status . ,json)
+               (emacs-os-commander--request-now
+                (emacs-os-commander--driver-path))))
+    (unless (eql status 200)
+      (user-error "%s" (emacs-os-commander--driver-error status json)))
+    json))
+
+(defun emacs-os-commander--read-model (choices)
+  "Read a model with completion from CHOICES, the chat's driver answer.
+Any name is accepted; the list holds the current model, those set
+before in this directory and the owner's own list."
+  (let* ((current (alist-get 'model (alist-get 'driver choices)))
+         (models (alist-get 'models choices))
+         (completion-extra-properties
+          (list :annotation-function
+                (lambda (id)
+                  (let ((model (seq-find (lambda (m) (equal (alist-get 'id m) id))
+                                         models)))
+                    (format "  %s%s" (or (alist-get 'label model) "")
+                            (propertize (format "  %s" (or (alist-get 'source model) ""))
+                                        'face 'completions-annotations)))))))
+    (completing-read (format-prompt "Model" current)
+                     (delete-dups (mapcar (lambda (m) (alist-get 'id m)) models))
+                     nil nil nil nil current)))
+
+(defun emacs-os-commander--read-effort (choices)
+  "Read an effort level with completion from CHOICES, the driver answer."
+  (let ((driver (alist-get 'driver choices))
+        (efforts (alist-get 'efforts choices)))
+    (unless efforts
+      (user-error "Model %s has no effort levels" (alist-get 'model driver)))
+    (completing-read (format-prompt "Effort" (alist-get 'effort driver))
+                     efforts nil t nil nil (alist-get 'effort driver))))
+
+(defun emacs-os-commander--driver-set (buffer status json report)
+  "Show in BUFFER the answer STATUS and JSON to a driver change.
+REPORT is called with the line to show and non-nil when it failed."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (if (not (eql status 200))
+          (funcall report (emacs-os-commander--driver-error status json) t)
+        (let ((driver (alist-get 'driver json)))
+          (emacs-os-commander--set-driver-info driver)
+          (funcall report
+                   (concat (format "Model: %s" (alist-get 'model driver))
+                           (and (alist-get 'effort driver)
+                                (format " · effort: %s" (alist-get 'effort driver)))
+                           ", from the next turn")
+                   nil))))))
+
+(defun emacs-os-commander--set-driver (fields report)
+  "Ask the chat to set the orchestrator's FIELDS, then call REPORT.
+FIELDS is an alist with `model', `effort' or both.  REPORT is called
+in the commander buffer with a line and non-nil when it failed."
+  (let ((buffer (current-buffer)))
+    (condition-case err
+        (emacs-os-commander--request
+         "POST" "/api/v1/driver"
+         `((repo . ,(expand-file-name emacs-os-commander-directory)) ,@fields)
+         (lambda (status json)
+           (emacs-os-commander--driver-set buffer status json report)))
+      (error (funcall report (error-message-string err) t)))))
+
+(defun emacs-os-commander--report-note (text failed)
+  "Print TEXT in the commander buffer, as an error when FAILED."
+  (emacs-os-commander--note (concat "  " text)
+                            (and failed 'emacs-os-commander-error)))
+
+(defun emacs-os-commander--report-message (text failed)
+  "Show TEXT in the echo area, as an error when FAILED."
+  (message "%s" (if failed (propertize text 'face 'error) text)))
+
+(defun emacs-os-commander--pick (field choices)
+  "Read FIELD, `model' or `effort', from CHOICES; nil if it is unchanged."
+  (let* ((current (alist-get field (alist-get 'driver choices)))
+         (value (if (eq field 'model)
+                    (emacs-os-commander--read-model choices)
+                  (emacs-os-commander--read-effort choices))))
+    (unless (or (string-empty-p value) (equal value current))
+      value)))
+
+(defun emacs-os-commander--change (field value report)
+  "Set FIELD of the orchestrator to VALUE, or pick it when VALUE is nil.
+REPORT shows the outcome; see `emacs-os-commander--set-driver'."
+  (let ((value (or value
+                   (emacs-os-commander--pick
+                    field (emacs-os-commander--driver-choices)))))
+    (if value
+        (emacs-os-commander--set-driver (list (cons field value)) report)
+      (funcall report (format "%s unchanged" (capitalize (symbol-name field)))
+               nil))))
+
+;;;###autoload
+(defun emacs-os-commander-set-model (&optional model)
+  "Set the orchestrator's MODEL from its next turn.
+Interactively, pick it with completion; any name the driver knows
+works, not only the ones listed."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--change 'model model
+                                #'emacs-os-commander--report-message)))
+
+;;;###autoload
+(defun emacs-os-commander-set-effort (&optional effort)
+  "Set the orchestrator's EFFORT from its next turn.
+Interactively, pick it with completion from the levels its model has."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--change 'effort effort
+                                #'emacs-os-commander--report-message)))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -643,10 +807,13 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
     ("/status" emacs-os-commander--cmd-status "check whether the orchestrator listens")
     ("/start" emacs-os-commander--cmd-start "launch the orchestrator in tmux")
     ("/cancel" emacs-os-commander--cmd-cancel "stop waiting for replies")
+    ("/model" emacs-os-commander--cmd-model "set the orchestrator's model (alone: pick one)")
+    ("/effort" emacs-os-commander--cmd-effort "set its effort (alone: pick a level)")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
-  "The commander's own commands: (NAME FUNCTION HELP).")
+  "The commander's own commands: (NAME FUNCTION HELP).
+FUNCTION is called with the rest of the line, or nil when there is none.")
 
-(defun emacs-os-commander--cmd-help ()
+(defun emacs-os-commander--cmd-help (&optional _arg)
   "Print the commander's own commands."
   (emacs-os-commander--emit
    (concat
@@ -659,7 +826,7 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
     (propertize "  Anything else goes to the orchestrator.  M-p / M-n: history.\n"
                 'font-lock-face 'emacs-os-commander-dim))))
 
-(defun emacs-os-commander--cmd-status ()
+(defun emacs-os-commander--cmd-status (&optional _arg)
   "Print whether a driver listens."
   (emacs-os-commander--refresh-health
    (lambda ()
@@ -671,15 +838,15 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
         ('idle "  The chat is up, but no session listens: /start")
         (_ (emacs-os-commander--error-text nil nil)))))))
 
-(defun emacs-os-commander--cmd-start ()
+(defun emacs-os-commander--cmd-start (&optional _arg)
   "Launch the orchestrator and say how to watch it."
   (emacs-os-commander--note (emacs-os-commander-start-orchestrator)))
 
-(defun emacs-os-commander--cmd-cancel ()
+(defun emacs-os-commander--cmd-cancel (&optional _arg)
   "Stop waiting for replies; the orchestrator keeps working."
   (emacs-os-commander-cancel))
 
-(defun emacs-os-commander--cmd-clear ()
+(defun emacs-os-commander--cmd-clear (&optional _arg)
   "Clear the buffer and print the banner again."
   (let ((inhibit-read-only t))
     (erase-buffer))
@@ -689,15 +856,32 @@ GENERATION, STARTED and ANSWERED are as for `emacs-os-commander--wait'."
   (set-marker (process-mark (emacs-os-commander--process)) (point))
   (emacs-os-commander--emit ""))
 
+(defun emacs-os-commander--prompt-change (field arg)
+  "Set FIELD of the orchestrator to ARG, or pick it; report in the buffer."
+  (condition-case err
+      (emacs-os-commander--change field arg #'emacs-os-commander--report-note)
+    (quit (emacs-os-commander--report-note "Cancelled" nil))
+    (error (emacs-os-commander--report-note (error-message-string err) t))))
+
+(defun emacs-os-commander--cmd-model (&optional arg)
+  "Set the orchestrator's model to ARG, or pick one when ARG is nil."
+  (emacs-os-commander--prompt-change 'model arg))
+
+(defun emacs-os-commander--cmd-effort (&optional arg)
+  "Set the orchestrator's effort to ARG, or pick one when ARG is nil."
+  (emacs-os-commander--prompt-change 'effort arg))
+
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
   (let ((text (string-trim input)))
     (cond
      ((string-empty-p text) (emacs-os-commander--emit ""))
      ((string-prefix-p "/" text)
-      (let ((cmd (assoc (car (split-string text)) emacs-os-commander--commands)))
+      (let* ((words (split-string text))
+             (cmd (assoc (car words) emacs-os-commander--commands))
+             (arg (and (cdr words) (string-join (cdr words) " "))))
         (if cmd
-            (funcall (nth 1 cmd))
+            (funcall (nth 1 cmd) arg)
           (emacs-os-commander--note (format "Unknown command %s: /help lists them"
                                         (car (split-string text)))
                                 'emacs-os-commander-error))))
@@ -756,10 +940,8 @@ Does nothing when its tmux session already runs."
     (if (alist-get 'stopped json)
         "  Interrupted."
       "  Nothing was running."))
-   ;; A Workbench from before the interrupt has no such route: 404
-   ;; not_found.  The interrupt itself answers no_thread instead.
-   ((and (eql status 404)
-         (member (alist-get 'code json) '(nil "not_found")))
+   ;; The interrupt itself answers no_thread, never not_found.
+   ((emacs-os-commander--old-workbench-p status json)
     "  This Workbench cannot interrupt yet; it keeps working and replies still reach the web app.")
    (t (concat "  " (emacs-os-commander--error-text status json)))))
 
