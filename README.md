@@ -79,6 +79,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/usage` | Show how full the orchestrator's context is and how close its rate limits are |
 | `/mode MODE` | Set its permission mode (`default`, `plan`, `acceptEdits`, `bypassPermissions`); `/mode` alone picks one. Needs a delegate token |
 | `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back |
+| `/away` | Tell Workbench you are away from the computer: its questions and notices go to your phone |
+| `/back` | Tell Workbench you are back at the computer |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
@@ -109,6 +111,10 @@ To ask about something in Emacs, send it with the request from any buffer: `M-x 
 `/compact` asks Workbench's chat to compact the orchestrator's context (`POST /api/v1/compact`), so a long conversation goes on with room to spare. It says `Compacted.` when that is done, `Compacted from the next turn.` when a turn is running and the compaction waits for the next one, and `Nothing to compact.` when there is nothing to shed. `M-x emacs-os-commander-compact` does the same from anywhere, answering in the echo area. With a Workbench from before this, it says so and changes nothing.
 
 `/resume` switches the commander to another orchestrator conversation in its directory (Workbench 2.6.3 and later lists them, in `GET /api/v1/state`'s `threads`, while two or more can take a message). Typed alone it opens a minibuffer with completion: each conversation by its title, with what it waits on, its driver, and its last words and when, from the chat's recent rows; `current` is the directory's own. `/resume ID` takes a conversation's id or title. Workbench lets an agent token name a conversation (`thread` in `POST /api/v1/send`) only when its own request opened it or you lent it (`wb server token lend`), so listing and talking to the one picked need the optional delegate token (`wb server token add emacs-os-commander-as-user --as-user`, in `~/.authinfo` under the login `emacs-os-commander-as-user`): your lines go there as yours, and the commander says so when you switch. The header shows the conversation picked; `C-c C-c`, `/model` and `/effort` act on it too. `/resume current` goes back. `M-x emacs-os-commander-resume` does the same from anywhere.
+
+`/away` and `/back` tell Workbench where you are (`POST /api/v1/away` with `{"away": true}` or `{"away": false}`): while you are away, the orchestrator's questions and notices go to your phone; back, they stay at the computer. `M-x emacs-os-commander-away` and `M-x emacs-os-commander-back` do the same from anywhere, and the header line says `away` while you are. Only you may say where you are, so they need the optional delegate token (next paragraph); without it they say how to make one. Nothing else the commander does moves you: your lines go with the agent token, which never marks you away or back. Typing in the orchestrator's terminal brings you back too, which the header learns at the next `/away` or `/back`. A Workbench without the route says so and changes nothing (today's `POST /api/active` marks only another device's page away, never a client on this machine).
+
+The delegate token is a second line in `~/.authinfo` with the login `emacs-os-commander-as-user` (`emacs-os-commander-user-token-login`), made with `wb server token add emacs-os-commander-as-user --as-user`. It speaks as you, so the commander uses it only for what Workbench keeps from agent tokens.
 
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
