@@ -64,6 +64,8 @@
 (require 'url)
 (require 'url-http)
 
+(declare-function x-focus-frame "frame.c" (frame &optional noactivate))
+
 (defvar url-http-end-of-headers)
 (defvar url-http-response-status)
 
@@ -4393,12 +4395,22 @@ For `minibuffer-exit-hook'."
           (emacs-os-commander--drop-engage frame)
         (emacs-os-commander--drop-hide frame)))))
 
+(defun emacs-os-commander--drop-refocus (parent)
+  "Give the keyboard focus back to frame PARENT from its drop-down.
+On pgtk, focusing a top-level frame only raises its window: GTK's focus
+stays in the child frame's widget and vanishes when that is deleted.
+Grabbing the focus for PARENT's own widget, which `x-focus-frame' does
+when told not to activate, puts it back."
+  (select-frame-set-input-focus parent)
+  (when (eq (framep parent) 'pgtk)
+    (x-focus-frame parent t)))
+
 (defun emacs-os-commander--drop-hide (frame)
   "Give the focus back to FRAME's parent, slide FRAME away and delete it.
 Deleted, not made invisible: on pgtk a child frame made invisible does
 not show again, and a new one costs little, since the buffer stays."
   (when (eq frame (selected-frame))
-    (select-frame-set-input-focus (frame-parent frame)))
+    (emacs-os-commander--drop-refocus (frame-parent frame)))
   (emacs-os-commander--drop-slide
    frame (- (frame-outer-height frame))
    (lambda ()
