@@ -73,6 +73,7 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
 | `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
 | `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
+| `/save [FILE]` | Save the conversation to `FILE`: Org when it ends in `.org`, plain text otherwise; `/save` alone writes a dated `.org` file |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
@@ -80,6 +81,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 `/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's. `M-x emacs-os-commander-set-model` and `M-x emacs-os-commander-set-effort` do the same from anywhere. The header line shows the model and effort in force. With a Workbench from before this, they say so and change nothing.
 
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
+
+`/save` writes the conversation shown in the commander to a file, read from the buffer itself (nothing is asked of Workbench). As Org, each request is a heading (`* λ play some music`), its reply follows it (bullets as `-`, code as `~code~`, bold as `*bold*`) and notes are plain lines; any name not ending in `.org` gets the text as shown. The banner, the `/save` line itself and anything typed but not sent are left out. `/save` alone writes `emacs-os-commander-YYYY-MM-DD-HHMM.org` in `emacs-os-commander-transcript-directory` (`~/` by default); a relative `FILE` goes there too, and a directory gets the dated name inside it. An existing file is overwritten only when you say yes. `M-x emacs-os-commander-save-transcript` does the same from anywhere and asks for the file name, and `M-x emacs-os-commander-transcript-buffer` shows the Org text in a buffer without saving it (`C-x C-w` saves it).
 
 The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
@@ -94,6 +97,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 | `emacs-os-commander-tmux-session` | `"emacs-os-commander"` | The orchestrator's tmux session |
 | `emacs-os-commander-buffer-name` | `"*emacs-os commander*"` | The buffer's name |
 | `emacs-os-commander-prompt` | `"λ "` | The prompt |
+| `emacs-os-commander-transcript-directory` | `"~/"` | Where `/save` puts transcripts |
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |

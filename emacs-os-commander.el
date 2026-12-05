@@ -124,6 +124,12 @@ orchestrator how to answer the commander."
   "File the input history is kept in, or nil to keep none."
   :type '(choice file (const nil)))
 
+(defcustom emacs-os-commander-transcript-directory "~/"
+  "Directory transcripts are saved in when no directory is given.
+`/save' and `emacs-os-commander-save-transcript' name the file
+emacs-os-commander-YYYY-MM-DD-HHMM.org there."
+  :type 'directory)
+
 ;;;; Faces
 
 (defface emacs-os-commander-accent
@@ -830,6 +836,301 @@ Interactively, pick it with completion from the levels its model has."
     (emacs-os-commander--change 'effort effort
                                 #'emacs-os-commander--report-message)))
 
+;;;; Transcript
+
+;; The transcript is read from the buffer, not from the chat: sent input
+;; is the text comint leaves without a `field' before a `boundary'
+;; newline, output has the `output' field, and the faces the commander
+;; puts on its prompt and on the reply mark tell the rest apart.  Text
+;; without a field elsewhere (the banner, unsent input) is left out.
+
+(defconst emacs-os-commander--transcript-buffer-name
+  "*emacs-os commander transcript*"
+  "Name of the buffer `emacs-os-commander-transcript-buffer' fills.")
+
+(defun emacs-os-commander--face-p (face value)
+  "Return t if FACE is VALUE, a `font-lock-face' value, or one of its faces."
+  (and (if (listp value) (memq face value) (eq face value)) t))
+
+(defun emacs-os-commander--all-face-p (string face)
+  "Return t if STRING is not empty and every character of it has FACE."
+  (let ((pos 0)
+        (len (length string))
+        (all (> (length string) 0)))
+    (while (and all (< pos len))
+      (setq all (emacs-os-commander--face-p
+                 face (get-text-property pos 'font-lock-face string))
+            pos (next-single-property-change pos 'font-lock-face string len)))
+    all))
+
+(defun emacs-os-commander--strip-prompt (string)
+  "Return STRING without the commander's prompts in it."
+  (let ((pos 0)
+        (len (length string))
+        (parts nil))
+    (while (< pos len)
+      (let ((next (next-single-property-change pos 'font-lock-face string len)))
+        (unless (emacs-os-commander--face-p
+                 'emacs-os-commander-prompt
+                 (get-text-property pos 'font-lock-face string))
+          (push (substring string pos next) parts))
+        (setq pos next)))
+    (apply #'concat (nreverse parts))))
+
+(defun emacs-os-commander--transcript-output (string)
+  "Return the transcript items of STRING, the commander's output.
+Each item is (KIND . LINE): KIND is `reply' for a line of a reply,
+`note' for any other line and `blank' for an empty one.  A reply
+starts at the reply mark and goes on over the lines indented under
+it, up to its dim footer."
+  (let ((lines (split-string (emacs-os-commander--strip-prompt string) "\n"))
+        (in-reply nil)
+        (items nil))
+    ;; The last element is what followed the last newline: the prompt's
+    ;; line, empty once the prompt is gone.
+    (when (string-empty-p (car (last lines)))
+      (setq lines (butlast lines)))
+    (dolist (line lines)
+      (let ((kind
+             (cond
+              ((and (string-prefix-p "◆ " line)
+                    (emacs-os-commander--face-p
+                     'emacs-os-commander-accent
+                     (get-text-property 0 'font-lock-face line)))
+               'reply)
+              ((and in-reply
+                    (string-prefix-p "  " line)
+                    (not (emacs-os-commander--all-face-p
+                          line 'emacs-os-commander-dim)))
+               'reply)
+              ((string-blank-p line) 'blank)
+              (t 'note))))
+        (setq in-reply (eq kind 'reply))
+        (push (cons kind line) items)))
+    (nreverse items)))
+
+(defun emacs-os-commander--transcript-items (end)
+  "Return the conversation in the current buffer up to END as items.
+Each item is (KIND . TEXT): KIND is `request' for a line that was
+sent, the rest as for `emacs-os-commander--transcript-output'."
+  (let ((pos (point-min))
+        (items nil))
+    (while (< pos end)
+      (let ((field (get-text-property pos 'field))
+            (next (next-single-property-change pos 'field nil end)))
+        (cond
+         ((eq field 'output)
+          (setq items (nconc (nreverse (emacs-os-commander--transcript-output
+                                        (buffer-substring pos next)))
+                             items)))
+         ;; Sent input; the banner and unsent input have no boundary.
+         ((and (null field) (eq (get-text-property next 'field) 'boundary))
+          (let ((text (string-trim (buffer-substring-no-properties pos next))))
+            (unless (string-empty-p text)
+              (push (cons 'request text) items)))))
+        (setq pos next)))
+    (nreverse items)))
+
+(defun emacs-os-commander--org-escape (line)
+  "Return LINE, made safe from being read as an Org heading or keyword.
+Such a line gets a zero-width space in front, as the Org manual advises."
+  (if (string-match-p "\\`\\(\\*+ \\|[ \t]*#\\+\\)" line)
+      (concat "​" line)
+    line))
+
+(defun emacs-os-commander--org-wrap (mark text)
+  "Return TEXT with the Org emphasis MARK around it, outside its blanks."
+  (if (and (string-match "\\`\\([ \t]*\\)\\(.*?\\)\\([ \t]*\\)\\'" text)
+           (not (string-empty-p (match-string 2 text))))
+      (concat (match-string 1 text) mark (match-string 2 text) mark
+              (match-string 3 text))
+    text))
+
+(defun emacs-os-commander--org-reply-line (line)
+  "Return LINE, a line of a reply as shown, as a line of Org.
+The mark or indentation in front goes; bullets become \"- \", code
+becomes ~code~ and bold *bold*, as the faces on LINE say."
+  (let* ((body (substring line (min 2 (length line))))
+         (len (length body))
+         (pos 0)
+         (parts nil))
+    (while (< pos len)
+      (let ((next (next-single-property-change pos 'font-lock-face body len))
+            (face (get-text-property pos 'font-lock-face body)))
+        (let ((part (substring-no-properties body pos next)))
+          (push (cond
+                 ((emacs-os-commander--face-p 'emacs-os-commander-code face)
+                  (emacs-os-commander--org-wrap
+                   (if (string-search "~" part) "=" "~") part))
+                 ((emacs-os-commander--face-p 'bold face)
+                  (emacs-os-commander--org-wrap "*" part))
+                 (t part))
+                parts))
+        (setq pos next)))
+    (emacs-os-commander--org-escape
+     (replace-regexp-in-string
+      "\\`\\([ \t]*\\)• " "\\1- "
+      (string-trim-right (apply #'concat (nreverse parts)))))))
+
+(defun emacs-os-commander--transcript-lines (item org)
+  "Return the lines of transcript ITEM, as Org when ORG is non-nil.
+A request starts with an empty line: `emacs-os-commander--transcript-join'
+keeps one between requests."
+  (let ((text (cdr item)))
+    (pcase (car item)
+      ('request
+       (if org
+           (let ((lines (split-string text "\n")))
+             `(""
+               ,(string-join (delete "" (list "*"
+                                              (string-trim emacs-os-commander-prompt)
+                                              (car lines)))
+                             " ")
+               ,@(mapcar #'emacs-os-commander--org-escape (cdr lines))))
+         (list "" (concat emacs-os-commander-prompt text))))
+      ('reply
+       (list (if org
+                 (emacs-os-commander--org-reply-line text)
+               (string-trim-right (substring-no-properties text)))))
+      ('note
+       (list (if org
+                 (emacs-os-commander--org-escape
+                  (string-trim (substring-no-properties text)))
+               (string-trim-right (substring-no-properties text)))))
+      (_ (list "")))))
+
+(defun emacs-os-commander--transcript-join (lines)
+  "Return LINES as text, with no empty line twice in a row or at the ends."
+  (let ((out nil))
+    (dolist (line lines)
+      (unless (and (string-empty-p line)
+                   (or (null out) (string-empty-p (car out))))
+        (push line out)))
+    (while (and out (string-empty-p (car out)))
+      (pop out))
+    (if out
+        (concat (string-join (nreverse out) "\n") "\n")
+      "")))
+
+(defun emacs-os-commander--transcript-end ()
+  "Return where the conversation in the current buffer ends.
+That is the process mark: what is typed after it was not sent."
+  (let ((proc (emacs-os-commander--process)))
+    (if proc
+        (marker-position (process-mark proc))
+      (point-max))))
+
+(defun emacs-os-commander--transcript-text (org &optional end)
+  "Return the conversation in the current buffer, as Org when ORG.
+In Org each request is a heading, the reply follows it and notes are
+plain lines; otherwise the text is as shown.  The banner is left out.
+END, a position, stops it there instead of at the process mark."
+  (emacs-os-commander--transcript-join
+   (mapcan (lambda (item) (emacs-os-commander--transcript-lines item org))
+           (emacs-os-commander--transcript-items
+            (or end (emacs-os-commander--transcript-end))))))
+
+(defun emacs-os-commander--transcript-source ()
+  "Return the commander buffer to take a transcript of, or signal."
+  (cond ((derived-mode-p 'emacs-os-commander-mode) (current-buffer))
+        ((get-buffer emacs-os-commander-buffer-name))
+        (t (user-error "No commander buffer: M-x emacs-os-commander opens one"))))
+
+(defun emacs-os-commander--transcript-default-file ()
+  "Return the default transcript file, named after the current minute."
+  (expand-file-name
+   (format-time-string "emacs-os-commander-%Y-%m-%d-%H%M.org")
+   emacs-os-commander-transcript-directory))
+
+(defun emacs-os-commander--transcript-file (file)
+  "Return FILE expanded in `emacs-os-commander-transcript-directory'.
+FILE nil or empty means the default file; a directory means the
+default name in it."
+  (let ((default (emacs-os-commander--transcript-default-file)))
+    (if (or (null file) (string-empty-p file))
+        default
+      (let ((file (expand-file-name file emacs-os-commander-transcript-directory)))
+        (if (file-directory-p file)
+            (expand-file-name (file-name-nondirectory default) file)
+          file)))))
+
+(defun emacs-os-commander--read-transcript-file ()
+  "Read the file to save the transcript to, offering the default one."
+  (emacs-os-commander--transcript-source)
+  (let ((default (emacs-os-commander--transcript-default-file)))
+    (read-file-name (format-prompt "Save transcript to"
+                                   (file-name-nondirectory default))
+                    (file-name-directory default) default)))
+
+(defun emacs-os-commander--write-transcript (text file)
+  "Write TEXT to FILE as UTF-8, replacing what FILE held."
+  (with-temp-buffer
+    (insert text)
+    (let ((coding-system-for-write 'utf-8-unix))
+      (write-region nil nil file nil 'silent))))
+
+(defun emacs-os-commander--save-transcript (file end report)
+  "Save the conversation up to END to FILE; return FILE once written.
+FILE is as for `emacs-os-commander--transcript-file'; it gets Org
+unless its name ends in something other than .org.  END nil means the
+process mark.  Ask before overwriting a file.  REPORT is called with
+a line saying what happened and non-nil when it failed."
+  (let* ((file (emacs-os-commander--transcript-file file))
+         (text (emacs-os-commander--transcript-text
+                (string-suffix-p ".org" file t) end)))
+    (cond
+     ((string-empty-p text)
+      (funcall report "Nothing to save yet" nil)
+      nil)
+     ((and (file-exists-p file)
+           (not (y-or-n-p (format "File %s exists; overwrite? "
+                                  (abbreviate-file-name file)))))
+      (funcall report "Not saved" nil)
+      nil)
+     (t
+      (emacs-os-commander--write-transcript text file)
+      (funcall report (format "Saved the transcript to %s"
+                              (abbreviate-file-name file))
+               nil)
+      file))))
+
+;;;###autoload
+(defun emacs-os-commander-save-transcript (&optional file)
+  "Save the conversation shown in the commander to FILE.
+FILE gets Org when its name ends in .org: a heading for each request
+with the reply below it, notes as plain lines.  Any other name gets
+the text as shown.  The banner is left out.  Interactively, ask for
+FILE; nil means emacs-os-commander-YYYY-MM-DD-HHMM.org in
+`emacs-os-commander-transcript-directory'.  An existing file is
+overwritten only when you say so.  Return FILE once written, or nil."
+  (interactive (list (emacs-os-commander--read-transcript-file)))
+  (with-current-buffer (emacs-os-commander--transcript-source)
+    (emacs-os-commander--save-transcript
+     file nil #'emacs-os-commander--report-message)))
+
+;;;###autoload
+(defun emacs-os-commander-transcript-buffer ()
+  "Show the conversation in the commander as Org text, without saving it.
+The buffer is not visiting a file; \\[write-file] saves it."
+  (interactive)
+  (let ((text (with-current-buffer (emacs-os-commander--transcript-source)
+                (emacs-os-commander--transcript-text t)))
+        (buffer nil))
+    (when (string-empty-p text)
+      (user-error "Nothing in the commander yet"))
+    (setq buffer (get-buffer-create emacs-os-commander--transcript-buffer-name))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert text))
+      (org-mode)
+      (setq default-directory
+            (file-name-as-directory
+             (expand-file-name emacs-os-commander-transcript-directory)))
+      (goto-char (point-min)))
+    (pop-to-buffer buffer)
+    buffer))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -842,6 +1143,9 @@ Interactively, pick it with completion from the levels its model has."
      "set the orchestrator's model from its next turn; alone, pick one" "[NAME]")
     ("/effort" emacs-os-commander--cmd-effort
      "set its effort (low ... max); alone, pick a level" "[LEVEL]")
+    ("/save" emacs-os-commander--cmd-save
+     "save the conversation (text, or Org for .org); alone, to a dated .org"
+     "[FILE]")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
@@ -911,6 +1215,16 @@ ARGS, when present, is how `/help' shows the arguments.")
 (defun emacs-os-commander--cmd-effort (&optional arg)
   "Set the orchestrator's effort to ARG, or pick one when ARG is nil."
   (emacs-os-commander--prompt-change 'effort arg))
+
+(defun emacs-os-commander--cmd-save (&optional arg)
+  "Save the conversation before this line to ARG, or the default file.
+Report in the buffer."
+  (condition-case err
+      (emacs-os-commander--save-transcript
+       arg (marker-position comint-last-input-start)
+       #'emacs-os-commander--report-note)
+    (quit (emacs-os-commander--report-note "Cancelled" nil))
+    (error (emacs-os-commander--report-note (error-message-string err) t))))
 
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
