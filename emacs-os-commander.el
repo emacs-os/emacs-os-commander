@@ -262,10 +262,11 @@ AS-USER non-nil sends the delegate token."
 
 (defun emacs-os-commander--old-workbench-p (status json)
   "Return t if STATUS and JSON say this Workbench lacks the route.
-Workbench answers an unknown route with 404 not_found."
-  (and (eql status 404)
-       (member (alist-get 'code json) '(nil "not_found"))
-       t))
+A Workbench without it answers 404 not_found, or, to an agent token,
+403 agent_forbidden: the route is outside that version's allow-list."
+  (let ((code (alist-get 'code json)))
+    (or (and (eql status 404) (member code '(nil "not_found")) t)
+        (and (eql status 403) (equal code "agent_forbidden")))))
 
 (defun emacs-os-commander--request (method path body callback &optional as-user)
   "Send METHOD to PATH with JSON BODY and call CALLBACK when answered.
