@@ -461,6 +461,7 @@ orchestrator: a way in when the chat is not enough."
                   (string-width attach) 2)))
     (concat
      left
+     (emacs-os-commander--mode-label)
      (emacs-os-commander--usage-header)
      (emacs-os-commander--pending-label room)
      (emacs-os-commander--asks-header)
@@ -2314,6 +2315,163 @@ Nil when there is nothing to show or too little room for it."
       (concat (truncate-string-to-width line width nil nil "…")
               (propertize tail 'face 'emacs-os-commander-dim)))))
 
+;;;; Permission mode
+
+;; The orchestrator's permission mode (Claude Code's default, plan,
+;; acceptEdits, bypassPermissions, or the driver's own) is the user's
+;; to set: Workbench keeps it from agent tokens, so every request here
+;; sends the delegate token.
+
+(defvar-local emacs-os-commander--mode nil
+  "The orchestrator's permission mode as last reported, or nil if unknown.")
+
+(defun emacs-os-commander--mode-path ()
+  "Return the chat path of this directory's orchestrator permission mode."
+  (concat "/api/v1/mode?repo="
+          (url-hexify-string (expand-file-name emacs-os-commander-directory))))
+
+(defun emacs-os-commander--mode-error (status json)
+  "Return a line describing a failed mode request with STATUS and JSON."
+  (let ((code (alist-get 'code json)))
+    (cond
+     ((emacs-os-commander--old-workbench-p status json)
+      "This Workbench cannot set the permission mode yet")
+     ((equal code "agent_forbidden")
+      (format "Workbench refused: the entry for %s holds an agent token; the mode needs a delegate token (wb server token add %s --as-user)"
+              emacs-os-commander-user-token-login
+              emacs-os-commander-user-token-login))
+     ((member code '("bad_token" "token_revoked"))
+      (format "The delegate token was refused (%s): wb server token add %s --as-user, then update ~/.authinfo"
+              code emacs-os-commander-user-token-login))
+     (t (emacs-os-commander--error-text status json)))))
+
+(defun emacs-os-commander--set-mode-info (mode)
+  "Record MODE, the orchestrator's permission mode or nil, and redraw."
+  (setq emacs-os-commander--mode mode)
+  (force-mode-line-update))
+
+(defun emacs-os-commander--mode-label ()
+  "Return the header's note of the permission mode, or \"\" for default.
+Nothing is shown for the default mode or while the mode is unknown."
+  (let ((mode emacs-os-commander--mode))
+    (if (or (null mode) (equal mode "default"))
+        ""
+      (propertize (format "  mode: %s" mode)
+                  'face (if (emacs-os-commander--bypass-mode-p mode)
+                            'warning
+                          'emacs-os-commander-dim)))))
+
+(defun emacs-os-commander--bypass-mode-p (mode)
+  "Return t if MODE lets the orchestrator act without asking."
+  (and (stringp mode)
+       (let ((case-fold-search t))
+         (string-match-p "bypass" mode))
+       t))
+
+(defun emacs-os-commander--mode-choices ()
+  "Return the chat's answer about the permission mode and its choices.
+Record the current mode on the way.  Signal a `user-error' when the
+chat cannot give it, or when no delegate token is set up."
+  (pcase-let ((`(,status . ,json)
+               (emacs-os-commander--request-now
+                (emacs-os-commander--mode-path) t)))
+    (unless (eql status 200)
+      (user-error "%s" (emacs-os-commander--mode-error status json)))
+    (emacs-os-commander--set-mode-info (alist-get 'mode json))
+    json))
+
+(defun emacs-os-commander--pick-mode (choices)
+  "Read a permission mode from CHOICES; nil if it is unchanged.
+CHOICES is the chat's answer: `mode', the current one, and `modes',
+the driver's list, or nil when the driver has none."
+  (let ((current (alist-get 'mode choices))
+        (modes (alist-get 'modes choices)))
+    (unless modes
+      ;; "%s", or the apostrophe turns curly.
+      (user-error "%s" "The orchestrator's driver has no permission modes"))
+    (let ((value (completing-read (format-prompt "Permission mode" current)
+                                  modes nil t nil nil current)))
+      (unless (or (string-empty-p value) (equal value current))
+        value))))
+
+(defun emacs-os-commander--confirm-mode (mode)
+  "Return non-nil if MODE may be set: asked first when it bypasses asking."
+  (or (not (emacs-os-commander--bypass-mode-p mode))
+      (yes-or-no-p
+       (format "Mode %s lets the orchestrator act without asking you first.  Set it? "
+               mode))))
+
+(defun emacs-os-commander--mode-set (buffer status json report)
+  "Show in BUFFER the answer STATUS and JSON to a mode change.
+REPORT is called with the line to show and non-nil when it failed."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (if (not (eql status 200))
+          (funcall report (emacs-os-commander--mode-error status json) t)
+        (let ((mode (alist-get 'mode json)))
+          (emacs-os-commander--set-mode-info mode)
+          (funcall report
+                   (format "Permission mode: %s%s" mode
+                           (pcase (alist-get 'applies json)
+                             ("now" ", now")
+                             ("next_turn" ", from the next turn")
+                             (_ "")))
+                   nil))))))
+
+(defun emacs-os-commander--post-mode (mode report)
+  "Ask the chat to set the orchestrator's permission MODE, then REPORT.
+REPORT is called in the commander buffer with a line and non-nil when
+it failed."
+  (let ((buffer (current-buffer)))
+    (condition-case err
+        (emacs-os-commander--request
+         "POST" "/api/v1/mode"
+         `((repo . ,(expand-file-name emacs-os-commander-directory))
+           (mode . ,mode))
+         (lambda (status json)
+           (emacs-os-commander--mode-set buffer status json report))
+         t)
+      (error (funcall report (error-message-string err) t)))))
+
+(defun emacs-os-commander--change-mode (mode report)
+  "Set the permission MODE, or pick it when MODE is nil; then REPORT.
+A mode that bypasses asking is confirmed first.  Signal a `user-error'
+that says how to make one when no delegate token is set up."
+  ;; Before any prompt: say how to make the token, not ask in vain.
+  (emacs-os-commander--token t)
+  (let ((mode (or mode
+                  (emacs-os-commander--pick-mode
+                   (emacs-os-commander--mode-choices)))))
+    (if (and mode (emacs-os-commander--confirm-mode mode))
+        (emacs-os-commander--post-mode mode report)
+      (funcall report "Permission mode unchanged" nil))))
+
+(defun emacs-os-commander--refresh-mode ()
+  "Learn the orchestrator's permission mode for the header, quietly.
+Only with a delegate token; a failure leaves the mode unknown."
+  (when (emacs-os-commander--user-token-p)
+    (let ((buffer (current-buffer)))
+      (ignore-errors
+        (emacs-os-commander--request
+         "GET" (emacs-os-commander--mode-path) nil
+         (lambda (status json)
+           (when (and (eql status 200) (buffer-live-p buffer))
+             (with-current-buffer buffer
+               (emacs-os-commander--set-mode-info (alist-get 'mode json)))))
+         t)))))
+
+;;;###autoload
+(defun emacs-os-commander-set-mode (&optional mode)
+  "Set the orchestrator's permission MODE, such as plan or acceptEdits.
+Interactively, pick it with completion from the driver's modes.  A
+mode that lets the orchestrator act without asking (bypassPermissions)
+is confirmed first.  This needs the delegate token, see
+`emacs-os-commander-user-token-login'."
+  (interactive)
+  (with-current-buffer (emacs-os-commander-buffer)
+    (emacs-os-commander--change-mode mode
+                                     #'emacs-os-commander--report-message)))
+
 ;;;; Commands typed at the prompt
 
 (defconst emacs-os-commander--commands
@@ -2334,6 +2492,8 @@ Nil when there is nothing to show or too little room for it."
      "compact the orchestrator's context")
     ("/usage" emacs-os-commander--cmd-usage
      "show how full its context is and how close its rate limits are")
+    ("/mode" emacs-os-commander--cmd-mode
+     "set its permission mode (needs a delegate token); alone, pick one" "[MODE]")
     ("/clear" emacs-os-commander--cmd-clear "clear the buffer"))
   "The commander's own commands: (NAME FUNCTION HELP [ARGS]).
 FUNCTION is called with the rest of the line, or nil when there is none.
@@ -2432,6 +2592,14 @@ ARG must be nil: the chat takes no instructions for a compaction."
 (defun emacs-os-commander--cmd-usage (&optional _arg)
   "Print how full the orchestrator's context is and its rate limits."
   (emacs-os-commander--show-usage #'emacs-os-commander--report-note))
+
+
+(defun emacs-os-commander--cmd-mode (&optional arg)
+  "Set the orchestrator's permission mode to ARG, or pick one if nil."
+  (condition-case err
+      (emacs-os-commander--change-mode arg #'emacs-os-commander--report-note)
+    (quit (emacs-os-commander--report-note "Cancelled" nil))
+    (error (emacs-os-commander--report-note (error-message-string err) t))))
 
 (defun emacs-os-commander--input-sender (_proc input)
   "Handle INPUT typed at the prompt: a command or a request."
@@ -2613,7 +2781,8 @@ The unseen count leaves the mode lines too."
                                    :noquery t)))
       (emacs-os-commander--insert-banner)
       (set-marker (process-mark proc) (point))
-      (emacs-os-commander--emit ""))
+      (emacs-os-commander--emit "")
+      (emacs-os-commander--refresh-mode))
     (emacs-os-commander--unseen-install)
     (emacs-os-commander--stream-open buffer)
     (emacs-os-commander--asks-stream-open buffer)))
