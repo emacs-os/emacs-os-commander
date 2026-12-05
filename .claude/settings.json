@@ -1,0 +1,11 @@
+{
+  "model": "sonnet",
+  "effortLevel": "medium",
+  "permissions": {
+    "allow": [
+      "mcp__emacs",
+      "Bash(wb chat reply:*)",
+      "Bash(wb status:*)"
+    ]
+  }
+}
