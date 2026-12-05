@@ -150,6 +150,12 @@ orchestrator how to answer the commander."
 emacs-os-commander-YYYY-MM-DD-HHMM.org there."
   :type 'directory)
 
+(defcustom emacs-os-commander-drop-down-height 0.4
+  "Height of the commander when `emacs-os-commander-drop-down' shows it.
+A float is a fraction of the frame's height, an integer a number of lines."
+  :type '(choice (float :tag "Fraction of the frame")
+                 (integer :tag "Lines")))
+
 ;;;; Faces
 
 (defface emacs-os-commander-accent
@@ -4187,6 +4193,27 @@ If the commander is in another window, select that window."
     (cond ((eq window (selected-window)) (quit-window))
           (window (select-window window))
           (t (emacs-os-commander)))))
+
+;;;###autoload
+(defun emacs-os-commander-drop-down ()
+  "Drop the emacs-os commander down from the top of the frame, or put it away.
+Like a Quake console: it slides in as a side window across the top of
+the frame, `emacs-os-commander-drop-down-height' tall, and away again
+when it is the selected window.  If it is in another window, select
+that window."
+  (interactive)
+  (let* ((buffer (emacs-os-commander-buffer))
+         (window (get-buffer-window buffer)))
+    (cond ((not (eq window (selected-window)))
+           (select-window
+            (or window
+                (display-buffer-in-side-window
+                 buffer
+                 `((side . top) (slot . 0)
+                   (window-height . ,emacs-os-commander-drop-down-height)
+                   (preserve-size . (nil . t)))))))
+          ((window-parameter window 'window-side) (delete-window window))
+          (t (quit-window)))))
 
 (provide 'emacs-os-commander)
 ;;; emacs-os-commander.el ends here
