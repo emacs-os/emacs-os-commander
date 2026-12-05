@@ -73,15 +73,18 @@ Type a request and press RET. Lines starting with `/` are the commander's own:
 | `/cancel` | Stop waiting for replies (the orchestrator keeps working; `C-c C-c` stops it) |
 | `/model NAME` | Set the orchestrator's model from its next turn; `/model` alone picks one with completion |
 | `/effort LEVEL` | Set its effort (`low`, `medium`, `high`, `xhigh`, `max`); `/effort` alone picks one |
+| `/usage` | Show how full the orchestrator's context is and how close its rate limits are |
 | `/clear` | Clear the buffer |
 
 `M-p` / `M-n` walk the input history, which is kept between sessions.
 
 `/model` and `/effort` go to Workbench's chat (`GET` and `POST /api/v1/driver`, the same as `wb driver --model REF --effort LEVEL`), which applies them from the orchestrator's next turn, even while one runs. Typed alone, they open a minibuffer with completion: the model list holds the current model, those set before in this directory and the ones in `~/.config/workbench/driver-models.json`, and any other name the driver knows works too; the effort levels are the current model's. `M-x emacs-os-commander-set-model` and `M-x emacs-os-commander-set-effort` do the same from anywhere. The header line shows the model and effort in force. With a Workbench from before this, they say so and change nothing.
 
+`/usage` asks Workbench's chat how full the orchestrator's context is and how close its rate limits are (`GET /api/v1/usage`), and prints, for example, `Context 62% (124k of 200k) · 5h 40% (resets 14:00) · week 12%`: reset times in local time, with the weekday or date when they are not today, and "not reported" for what the chat does not know. `M-x emacs-os-commander-usage` shows the same line in the echo area. The header line then shows the context's share (`ctx 62%`, as a warning from `emacs-os-commander-usage-warning-percent`), kept current by the chat's `usage` event after each turn. With a Workbench from before this, `/usage` says so.
+
 `C-c C-c` interrupts the orchestrator: Workbench's chat ends the turn it is running (`POST /api/v1/interrupt`, the same as `wb chat interrupt`), and the commander stops waiting. While a reply is pending, Escape does the same in a graphical frame; otherwise Escape stays Emacs's ESC prefix. With a Workbench from before the interrupt, `C-c C-c` only stops waiting and says so.
 
-The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
+The header line follows Workbench's event stream: a green light and the orchestrator's model when it listens, how full its context is once known, a spinner while it works, and, at the right end, the parachute: the `tmux attach -t emacs-os-commander` command that puts you in the orchestrator's session itself, to watch it or answer a question it is stuck on.
 
 ## Options
 
@@ -97,6 +100,7 @@ The header line follows Workbench's event stream: a green light and the orchestr
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |
+| `emacs-os-commander-usage-warning-percent` | `80` | Context use, in percent, the header line shows as a warning |
 
 ## How it works
 
