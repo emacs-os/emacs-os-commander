@@ -23,6 +23,8 @@ The emacs-os commander is a comint buffer, like `M-x shell`, whose other end is 
 (use-package emacs-os-commander
   :ensure (:host github :repo "emacs-os/emacs-os-commander")
   :commands (emacs-os-commander emacs-os-commander-buffer)
+  :bind (("<f12>" . emacs-os-commander-toggle)     ; show or hide it in a window
+         ("<f9>" . emacs-os-commander-drop-down))  ; or slide it down, Quake-style
   :init
   (setq initial-buffer-choice #'emacs-os-commander-buffer)) ; the startup screen
 ```
@@ -33,15 +35,19 @@ The emacs-os commander is a comint buffer, like `M-x shell`, whose other end is 
 (use-package emacs-os-commander
   :straight (:host github :repo "emacs-os/emacs-os-commander")
   :commands (emacs-os-commander emacs-os-commander-buffer)
+  :bind (("<f12>" . emacs-os-commander-toggle)     ; show or hide it in a window
+         ("<f9>" . emacs-os-commander-drop-down))  ; or slide it down, Quake-style
   :init
   (setq initial-buffer-choice #'emacs-os-commander-buffer))
 ```
 
 Leave out the `initial-buffer-choice` line if you would rather open it with `M-x emacs-os-commander`.
 
-To show or hide it with one key from anywhere, bind `emacs-os-commander-toggle`, for example with `:bind ("<f12>" . emacs-os-commander-toggle)`. It shows the commander, hides it again when it is the selected window, and selects it when it is already in another window.
+Leave out or change the keys to taste; both commands work from anywhere.
 
-For a Quake-style console, bind `emacs-os-commander-drop-down` too: it slides the commander down over the top of the frame (`emacs-os-commander-drop-down-height`, 40% by default) and back up again, with the same rules. On a graphical display it is a child frame laid over your windows, without a mode line, so their layout never changes, and it slides in `emacs-os-commander-drop-down-duration` seconds (0.15; 0 for none); when it goes, the focus goes back where it was. On a text terminal it is a side window across the top. Quake used the backtick key; in Emacs a bare `` ` `` bound to it no longer types a backtick, so either pick a modifier (`` C-` ``) or keep a way to type one, such as a command that inserts it with a prefix argument.
+`emacs-os-commander-toggle` (F12 above) shows the commander in a window, hides it again when it is the selected window, and selects it when it is already in another window.
+
+`emacs-os-commander-drop-down` (F9 above) is a Quake-style console: it slides the commander down over the top of the frame (`emacs-os-commander-drop-down-height`, 40% by default) and back up again, with the same rules. On a graphical display it is a child frame laid over your windows, without a mode line, so their layout never changes, and it slides in `emacs-os-commander-drop-down-duration` seconds (0.15; 0 for none); when it goes, the focus goes back where it was. On a text terminal it is a side window across the top. Quake used the backtick key; in Emacs a bare `` ` `` bound to it no longer types a backtick, so pick a modifier (`` C-` ``) or keep a way to type one, such as a command that inserts it with a prefix argument.
 
 ## Setup
 
@@ -131,7 +137,7 @@ From any buffer, with `M-x`:
 | Command | Does |
 |---------|------|
 | `emacs-os-commander-toggle` | Show the commander, or hide it (bind it to a key, say F12) |
-| `emacs-os-commander-drop-down` | Slide the commander down over the top of the frame, or away (a Quake-style console) |
+| `emacs-os-commander-drop-down` | Slide the commander down over the top of the frame, or away: a Quake-style console (bind it to a key, say F9) |
 | `emacs-os-commander-send-region`, `-send-buffer`, `-send-file` | Ask the orchestrator about the region, the buffer or a file |
 | `emacs-os-commander-answer` | `/answer` |
 | `emacs-os-commander-set-model`, `-set-effort`, `-set-mode` | `/model`, `/effort`, `/mode` |
