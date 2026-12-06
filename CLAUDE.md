@@ -29,6 +29,10 @@ that text as your reply, in a comint buffer:
 - Say what you did and what you saw, not what you are about to do.
 - One reply per request, when the work is done. A long job: one short line
   first ("On it: ..."), then the result with `--to` the same id.
+- A request Workbench says was stopped by an interrupt is cancelled: never
+  continue or redo it unless asked again. The owner stops you with `C-c C-c`
+  in the commander; Workbench tells you on your next prompt ("[workbench]
+  Your last turn was stopped by an interrupt (message <id>) ...").
 
 ## Driving Emacs
 
