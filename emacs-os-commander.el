@@ -160,21 +160,6 @@ A float is a fraction of the frame's height, an integer a number of lines."
   "Seconds the drop-down takes to slide down or up; 0 means at once."
   :type 'number)
 
-(defcustom emacs-os-commander-drop-down-on-reply nil
-  "Non-nil means a reply peeks in through the drop-down.
-When a reply, error or question that counts as unseen arrives (see
-`emacs-os-commander-notify'), the commander slides down as
-`emacs-os-commander-drop-down' would, but the focus stays where it is.
-\\[emacs-os-commander-drop-down] goes into it; left alone, it slides back
-up after `emacs-os-commander-drop-down-linger' seconds and the reply
-stays unseen.  It waits while the minibuffer is open, and does nothing
-while Emacs is not the focused window or on a text terminal."
-  :type 'boolean)
-
-(defcustom emacs-os-commander-drop-down-linger 8
-  "Seconds a reply's peek stays down before it slides back up by itself."
-  :type 'number)
-
 ;;;; Faces
 
 (defface emacs-os-commander-accent
@@ -1897,22 +1882,13 @@ too."
 WAY is `mode-line' or `desktop'."
   (and (memq emacs-os-commander-notify (list way 'both)) t))
 
-(defvar emacs-os-commander--drop-peeking nil
-  "The drop-down's frame while it peeks in to show a reply, or nil.
-A peek shows the commander without the focus, so it does not count as
-seeing the replies.")
-
 (defun emacs-os-commander--visible-p ()
-  "Return t if the commander buffer shows in a window of a visible frame.
-A reply's peek does not count."
+  "Return t if the commander buffer shows in a window of a visible frame."
   (let ((buffer (if (derived-mode-p 'emacs-os-commander-mode)
                     (current-buffer)
                   (get-buffer emacs-os-commander-buffer-name))))
     (and buffer
-         (seq-some (lambda (window)
-                     (not (eq (window-frame window)
-                              emacs-os-commander--drop-peeking)))
-                   (get-buffer-window-list buffer nil 'visible))
+         (get-buffer-window-list buffer nil 'visible)
          t)))
 
 (defun emacs-os-commander--unseen-line (text)
@@ -1989,8 +1965,6 @@ error does.  Return t if TEXT was counted."
       (force-mode-line-update t)
       (when (emacs-os-commander--notify-by-p 'desktop)
         (emacs-os-commander--notify-desktop (or text "")))
-      (when emacs-os-commander-drop-down-on-reply
-        (emacs-os-commander--drop-peek))
       t)))
 
 (defun emacs-os-commander--unseen-clear ()
@@ -2012,8 +1986,7 @@ For the commander buffer's own `window-buffer-change-functions'."
   (when (and (> emacs-os-commander--unseen 0)
              (window-live-p window)
              (eq (window-buffer window) (current-buffer))
-             (eq (frame-visible-p (window-frame window)) t)
-             (not (eq (window-frame window) emacs-os-commander--drop-peeking)))
+             (eq (frame-visible-p (window-frame window)) t))
     (emacs-os-commander--unseen-clear)))
 
 (defun emacs-os-commander--unseen-install ()
@@ -4240,9 +4213,6 @@ If the commander is in another window, select that window."
 (defvar emacs-os-commander--drop-timer nil
   "Timer of the drop-down's slide in progress, or nil.")
 
-(defvar emacs-os-commander--drop-linger-timer nil
-  "Timer that slides a reply's peek back up, or nil.")
-
 (defun emacs-os-commander--root-frame ()
   "Return the selected frame, or the frame it is a child frame of."
   (let ((frame (selected-frame)))
@@ -4329,9 +4299,8 @@ It takes `emacs-os-commander-drop-down-duration' seconds, easing out."
                    (when (and then (frame-live-p frame))
                      (funcall then))))))))))
 
-(defun emacs-os-commander--drop-show (buffer &optional peek)
-  "Slide the drop-down showing BUFFER in over the selected frame.
-PEEK non-nil leaves the focus where it is, to show a reply."
+(defun emacs-os-commander--drop-show (buffer)
+  "Slide the drop-down showing BUFFER in over the selected frame."
   (let* ((parent (emacs-os-commander--root-frame))
          (frame emacs-os-commander--drop-frame))
     (unless (and (frame-live-p frame) (eq (frame-parent frame) parent)
@@ -4340,58 +4309,14 @@ PEEK non-nil leaves the focus where it is, to show a reply."
         (delete-frame frame))
       (setq frame (emacs-os-commander--drop-make parent buffer)
             emacs-os-commander--drop-frame frame))
-    (when peek
-      (setq emacs-os-commander--drop-peeking frame))
     (emacs-os-commander--drop-fit frame parent)
     (unless (frame-visible-p frame)
       (emacs-os-commander--drop-move frame (- (frame-outer-height frame)))
       (make-frame-visible frame))
-    (unless peek
-      (select-frame-set-input-focus frame)
-      (emacs-os-commander--drop-engage frame))
+    (select-frame-set-input-focus frame)
+    (with-current-buffer buffer
+      (emacs-os-commander--seen (frame-root-window frame)))
     (emacs-os-commander--drop-slide frame 0)))
-
-(defun emacs-os-commander--drop-engage (frame)
-  "Stop peeking: the focus is in FRAME, the drop-down, so it is seen."
-  (when (timerp emacs-os-commander--drop-linger-timer)
-    (cancel-timer emacs-os-commander--drop-linger-timer))
-  (setq emacs-os-commander--drop-linger-timer nil
-        emacs-os-commander--drop-peeking nil)
-  (emacs-os-commander--seen (frame-root-window frame)))
-
-(defun emacs-os-commander--drop-peek ()
-  "Slide the drop-down in to show a reply, leaving the focus where it is.
-Wait while the minibuffer is open; do nothing on a text terminal, while
-Emacs is not the focused window, or when the commander already shows."
-  (cond ((active-minibuffer-window)
-         (add-hook 'minibuffer-exit-hook #'emacs-os-commander--drop-peek-later))
-        ((and (display-graphic-p)
-              (frame-focus-state (emacs-os-commander--root-frame))
-              (not (emacs-os-commander--visible-p)))
-         (emacs-os-commander--drop-show (emacs-os-commander-buffer) t)
-         (when (timerp emacs-os-commander--drop-linger-timer)
-           (cancel-timer emacs-os-commander--drop-linger-timer))
-         (setq emacs-os-commander--drop-linger-timer
-               (run-with-timer emacs-os-commander-drop-down-linger nil
-                               #'emacs-os-commander--drop-linger-end)))))
-
-(defun emacs-os-commander--drop-peek-later ()
-  "Peek once the minibuffer has closed, if a reply is still unseen.
-For `minibuffer-exit-hook'."
-  (remove-hook 'minibuffer-exit-hook #'emacs-os-commander--drop-peek-later)
-  (run-at-time 0 nil (lambda ()
-                       (when (> emacs-os-commander--unseen 0)
-                         (emacs-os-commander--drop-peek)))))
-
-(defun emacs-os-commander--drop-linger-end ()
-  "End a reply's peek: slide it back up, unless the focus went into it."
-  (setq emacs-os-commander--drop-linger-timer nil)
-  (let ((frame emacs-os-commander--drop-frame))
-    (when (and (frame-live-p frame)
-               (eq frame emacs-os-commander--drop-peeking))
-      (if (eq frame (selected-frame))
-          (emacs-os-commander--drop-engage frame)
-        (emacs-os-commander--drop-hide frame)))))
 
 (defun emacs-os-commander--drop-hide (frame)
   "Give the focus back to FRAME's parent, slide FRAME away and delete it.
@@ -4405,8 +4330,6 @@ little, since the buffer stays."
    (lambda ()
      (when (eq frame emacs-os-commander--drop-frame)
        (setq emacs-os-commander--drop-frame nil))
-     (when (eq frame emacs-os-commander--drop-peeking)
-       (setq emacs-os-commander--drop-peeking nil))
      (delete-frame frame))))
 
 (defun emacs-os-commander--drop-side-window (buffer)

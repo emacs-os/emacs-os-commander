@@ -49,8 +49,6 @@ Leave out or change the keys to taste; both commands work from anywhere.
 
 `emacs-os-commander-drop-down` (F9 above) is a Quake-style console: it slides the commander down over the top of the frame (`emacs-os-commander-drop-down-height`, 40% by default) and back up again, with the same rules. On a graphical display it is a child frame laid over your windows, without a mode line, so their layout never changes, and it slides in `emacs-os-commander-drop-down-duration` seconds (0.15; 0 for none); when it goes, the focus goes back where it was. On a text terminal it is a side window across the top. Quake used the backtick key; in Emacs a bare `` ` `` bound to it no longer types a backtick, so pick a modifier (`` C-` ``) or keep a way to type one, such as a command that inserts it with a prefix argument.
 
-Set `emacs-os-commander-drop-down-on-reply` to `t` and a reply that arrives while the commander shows nowhere peeks in through the drop-down, like a notification: it slides down, but the focus stays where you are, so your typing goes on where it was. Press your drop-down key to go into it and answer; left alone, it slides back up after `emacs-os-commander-drop-down-linger` seconds (8) and the reply stays counted in the mode line. It waits while the minibuffer is open, and stays put while Emacs is not the focused window.
-
 ## Setup
 
 The orchestrator runs in this package's own directory: its `CLAUDE.md` tells the session how to answer you. The banner shows that directory (`orchestrator  ...`); with Elpaca it is `~/.emacs.d/elpaca/sources/emacs-os-commander`.
@@ -201,8 +199,6 @@ While the commander is hidden (say with `emacs-os-commander-toggle` on F12), rep
 | `emacs-os-commander-transcript-directory` | `"~/"` | Where `/save` puts transcripts |
 | `emacs-os-commander-drop-down-height` | `0.4` | Height of the drop-down: a fraction of the frame, or lines |
 | `emacs-os-commander-drop-down-duration` | `0.15` | Seconds the drop-down takes to slide; `0` for no animation |
-| `emacs-os-commander-drop-down-on-reply` | `nil` | Non-nil: a reply peeks in through the drop-down, without taking the focus |
-| `emacs-os-commander-drop-down-linger` | `8` | Seconds a reply's peek stays down before it slides back up |
 | `emacs-os-commander-history-file` | `~/.emacs.d/emacs-os-commander-history` | Input history, or `nil` for none |
 | `emacs-os-commander-wait-timeout` | `300` | Seconds one long poll for replies may last |
 | `emacs-os-commander-retry-delay` | `5` | Seconds between tries when nobody listens |
