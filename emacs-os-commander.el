@@ -4037,7 +4037,7 @@ nothing runs, so the wait goes on too."
     (cond
      ((alist-get 'stopped json) '("  Interrupted." . t))
      ((and (assq 'answered json) (not (alist-get 'answered json)))
-      '("  Workbench's host didn't answer in time; the turn may still stop, and its reply says so." . nil))
+      '("  Workbench's host didn't answer in time; the turn may still stop, and its reply says so.  If this keeps happening, the orchestrator's plugin predates the interrupt: /reload-plugins in its session (or restart it)." . nil))
      (t '("  Nothing was stopped: no turn was running, or it could not be stopped (/cancel stops waiting)." . nil))))
    ;; The interrupt itself answers no_thread, never not_found.
    ((emacs-os-commander--old-workbench-p status json as-user)
