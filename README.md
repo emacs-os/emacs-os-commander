@@ -115,7 +115,8 @@ Type a request and press RET. Lines starting with `/` are the commander's own (`
 | `/usage` | Show how full the orchestrator's context is and how close its rate limits are |
 | `/compact TEXT` | Compact the orchestrator's context; `TEXT`, if given, says what the summary must keep |
 | `/new TEXT` | Start a new conversation in this directory with `TEXT` as its first message; `/new` alone asks for it. Delegate token |
-| `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back. Delegate token |
+| `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back. A sandboxed one opens in its own buffer. Delegate token |
+| `/sandbox PROFILE TEXT` | Start a conversation with a sandboxed agent (a profile such as `mail` or `browse`) in a buffer of its own; `TEXT` is its first message. `/sandbox` alone picks a profile and asks. See *Sandboxed conversations*. Delegate token |
 | `/answer` | Answer the orchestrator's question or permission prompt. Delegate token |
 | `/away` | Tell Workbench you are away from the computer: its questions and notices go to your phone. Delegate token |
 | `/back` | Tell Workbench you are back at the computer. Delegate token |
@@ -143,6 +144,8 @@ From any buffer, with `M-x`:
 | `emacs-os-commander-set-model`, `-set-effort`, `-set-mode` | `/model`, `/effort`, `/mode` |
 | `emacs-os-commander-usage`, `-compact` | `/usage`, `/compact` (with `C-u`, asks what to keep) |
 | `emacs-os-commander-resume`, `-away`, `-back` | `/resume`, `/away`, `/back` |
+| `emacs-os-commander-sandbox` | `/sandbox` |
+| `emacs-os-commander-verify` | Check the setup for sandboxed conversations: one line per check, `ok:` or `missing:` with the fix; returns non-nil when all pass |
 | `emacs-os-commander-save-transcript`, `-transcript-buffer` | `/save`, or the transcript as Org in a buffer |
 | `emacs-os-commander-show-unseen` | Show the commander and clear the unseen count (also a click on it in the mode line) |
 | `emacs-os-commander-start-orchestrator` | `/start` |
@@ -183,6 +186,16 @@ To ask about something in Emacs, send it with the request from any buffer: `M-x 
 
 While the commander is hidden (say with `emacs-os-commander-toggle` on F12), replies keep coming. Each reply, error, prompt or question the orchestrator waits on you with counts as unseen, and every buffer's mode line shows the count, `◆ 2` (red when an error is among them). Click it, or `M-x emacs-os-commander-show-unseen`, to show the commander; it clears as soon as the commander shows in a window. With `emacs-os-commander-notify` set to `desktop` or `both`, a desktop notification (over D-Bus) says the same, and clicking it shows the commander.
 
+### Sandboxed conversations
+
+`/sandbox mail ...` or `/sandbox browse ...` talks to an agent that Workbench runs in a sandbox with one sandboxed Emacs as its only tool (`mail` holds your mail and has no network; `browse` has the network and holds nothing of yours). Needs a Workbench with profiles (`GET /api/v1/thread/new` lists `profiles`; an older one answers that it cannot yet) and the delegate token: only you start one, and the commander refuses while emacs-os-mcp drives Emacs.
+
+- Each profile has a buffer of its own, `*emacs-os commander: PROFILE*`, with the buffer-local variable `emacs-os-mcp-private` set from the moment it exists, so a recent emacs-os-mcp will not read it out to the orchestrator by accident. That is a soft guard, not a boundary: Lisp evaluated in Emacs reaches every buffer. When this Emacs's emacs-os-mcp does not define the variable, the buffer says so. The commander's own buffer never shows sandboxed text.
+- The header says `sandbox: PROFILE`, in a warning face, and it is never dropped in a narrow window. The profile is read from the `profile` field Workbench reports for the conversation, never from what you typed; if Workbench does not confirm it, the commander prints why and reads nothing.
+- Replies are untrusted text, even from `mail` (a poisoned agent writes them), and are printed as plain text: control characters, escape sequences and invisible or direction-changing characters show as `^[`, `^M` and `<U+202E>`, a carriage return overwrites nothing, and nothing in a reply opens a password prompt. Switching to a profile not in `emacs-os-commander-closed-profiles` warns that what you type or paste there is open to an agent with the network. The region, buffer and file senders never reach a sandbox buffer: they ask the orchestrator.
+- Nothing leaves the buffer: no transcript buffer, no `/save`, no input history file, and no reply text in the echo area, the unseen count's tooltip or a desktop notification (they say `a reply from sandbox: mail`). `/new`, `/mode`, `/answer`, `/away`, `/back`, `/start`, `/status` and `/save` are refused there. `/model`, `/effort`, `/compact`, `/usage` and `C-c C-c` work as for any conversation (Workbench refuses a model outside the profile's rule).
+- `/resume` in the commander's own buffer lists sandboxed conversations as `sandbox: PROFILE`, with no words from them, and opens one in its buffer; `/resume current` there goes back to the commander.
+
 ## Options
 
 | Variable | Default | Description |
@@ -191,6 +204,7 @@ While the commander is hidden (say with `emacs-os-commander-toggle` on F12), rep
 | `emacs-os-commander-token-login` | `"emacs-os-commander"` | Login of the agent token's auth-source entry |
 | `emacs-os-commander-user-token-login` | `"emacs-os-commander-as-user"` | Login of the optional delegate token's entry (see *Optional delegate token*) |
 | `emacs-os-commander-directory` | this package's directory | Where the orchestrator runs; the token is scoped to it |
+| `emacs-os-commander-closed-profiles` | `("mail")` | Sandbox profiles whose agent has no network; any other is warned about on switching to it |
 | `emacs-os-commander-new-driver` | `nil` | Driver of the conversations `/new` starts (`"claude"`, `"opencode"`), or `nil` for Workbench's pick |
 | `emacs-os-commander-orchestrator-command` | `("claude" "--model" "sonnet" "--effort" "medium" "/workbench")` | What `/start` runs |
 | `emacs-os-commander-tmux-session` | `"emacs-os-commander"` | The orchestrator's tmux session |
