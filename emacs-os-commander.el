@@ -2043,11 +2043,16 @@ error does.  Return t if TEXT was counted."
       (force-mode-line-update t))))
 
 (defun emacs-os-commander--seen (window)
-  "Clear the unseen count when WINDOW shows the commander.
-For the commander buffer's own `window-buffer-change-functions'."
+  "Clear the unseen count when WINDOW shows the buffer it is about.
+That is the sandbox buffer whose reply came last, else the commander's
+own.  For each commander buffer's `window-buffer-change-functions'."
   (when (and (> emacs-os-commander--unseen 0)
              (window-live-p window)
              (eq (window-buffer window) (current-buffer))
+             (eq (current-buffer)
+                 (if (buffer-live-p emacs-os-commander--unseen-buffer)
+                     emacs-os-commander--unseen-buffer
+                   (get-buffer emacs-os-commander-buffer-name)))
              (eq (frame-visible-p (window-frame window)) t))
     (emacs-os-commander--unseen-clear)))
 
@@ -3277,16 +3282,20 @@ Signal a `user-error' when there is nothing to pick from."
         (unless here
           (user-error "No conversation in %s to switch to"
                       (abbreviate-file-name emacs-os-commander-directory)))
-        ;; The rows of a sandboxed conversation give /resume nothing:
-        ;; its words are untrusted and stay in its own buffer.
+        ;; The rows of a sandboxed conversation give /resume only their
+        ;; time, which tells its threads apart (they share one fixed
+        ;; title): its words are untrusted and stay in its own buffer.
         (setq sandboxed (mapcar (lambda (thread) (alist-get 'thread thread))
                                 (seq-filter (lambda (thread)
                                               (alist-get 'profile thread))
                                             all)))
-        (cons here (seq-remove
-                    (lambda (row)
-                      (member (emacs-os-commander--row-thread row) sandboxed))
-                    (alist-get 'messages json)))))))
+        (cons here
+              (mapcar (lambda (row)
+                        (let ((thread (emacs-os-commander--row-thread row)))
+                          (if (member thread sandboxed)
+                              `((thread . ,thread) (ts . ,(alist-get 'ts row)))
+                            row)))
+                      (alist-get 'messages json)))))))
 
 (defun emacs-os-commander--thread-candidates (threads)
   "Return an alist (LABEL . THREAD) of THREADS, each label unique.
@@ -3495,6 +3504,31 @@ there is open to an agent that has the network."
 A sandboxed conversation has no permission prompts, no mode and no
 orchestrator to start, and its text is never saved or copied.")
 
+(defconst emacs-os-commander--sandbox-needs-thread
+  '(emacs-os-commander--cmd-model emacs-os-commander--cmd-effort
+    emacs-os-commander--cmd-usage emacs-os-commander--cmd-compact)
+  "Command functions that act on the conversation a buffer names.
+In a sandbox buffer that has none yet they would name this directory's
+own, the orchestrator's: refused there, like a line typed.")
+
+(defun emacs-os-commander--sandbox-unbound-p ()
+  "Return t in a sandbox buffer with no sandboxed conversation in it.
+It has none until Workbench confirms one, or after a start failed.
+Every request without a conversation names the orchestrator's, so in
+such a buffer nothing but /sandbox, /resume and the like may run."
+  (and emacs-os-commander--sandbox
+       (not emacs-os-commander--thread)
+       t))
+
+(defun emacs-os-commander--sandbox-unbound-note ()
+  "Say that this sandbox buffer has no conversation to send to yet."
+  (emacs-os-commander--note
+   (format (if (> emacs-os-commander--pending 0)
+               "  Sandbox %s is still starting: type again once it has"
+             "  No sandboxed conversation here yet: /sandbox %s TEXT starts one")
+           emacs-os-commander--sandbox)
+   'emacs-os-commander-error))
+
 (defvar emacs-os-commander--profile-descriptions nil
   "Alist (PROFILE . SENTENCE): what Workbench last said each profile is.
 Plain words written by whoever wrote the profile file; absent when
@@ -3545,9 +3579,15 @@ Workbench gives none.")
                 comint-input-ring-file-name nil
                 ;; Scrolling only: no colour from the agent's escape
                 ;; sequences, no password prompt on its words.
+                comint-preoutput-filter-functions nil
                 comint-output-filter-functions
                 '(comint-postoutput-scroll-to-bottom)
                 comint-inhibit-carriage-motion t)
+    ;; No live links in the agent's words: a click would open its URL
+    ;; in your own Emacs, outside any sandbox.  A global mode turned it
+    ;; on with the major mode; it stays off, as the mode never changes.
+    (when (bound-and-true-p goto-address-mode)
+      (goto-address-mode -1))
     (let ((proc (make-pipe-process :name "emacs-os-commander-sandbox"
                                    :buffer buffer :noquery t)))
       (emacs-os-commander--sandbox-insert-banner profile)
@@ -4442,12 +4482,17 @@ The others get its words joined by single spaces.")
            (format "  %s is for the commander's own buffer, not sandbox %s"
                    (car cmd) emacs-os-commander--sandbox)
            'emacs-os-commander-error))
+         ((and cmd (emacs-os-commander--sandbox-unbound-p)
+               (memq (nth 1 cmd) emacs-os-commander--sandbox-needs-thread))
+          (emacs-os-commander--sandbox-unbound-note))
          (cmd
             (funcall (nth 1 cmd) arg))
          (t
           (emacs-os-commander--note (format "Unknown command %s: /help lists them"
                                             (car (split-string text)))
                                     'emacs-os-commander-error)))))
+     ((emacs-os-commander--sandbox-unbound-p)
+      (emacs-os-commander--sandbox-unbound-note))
      (t (emacs-os-commander--send text)))))
 
 ;;;; The orchestrator's session
@@ -4574,8 +4619,13 @@ it acts on the commander's buffer."
            (as-user (if request
                         (cadr request)
                       (emacs-os-commander--as-user-p))))
-      (if (not target)
-          (message "%s" "The new conversation is still opening: interrupt it once it has")
+      (cond
+       ((not target)
+        (message "%s" "The new conversation is still opening: interrupt it once it has"))
+       ;; With none picked the target is the orchestrator's own.
+       ((and (not request) (emacs-os-commander--sandbox-unbound-p))
+        (message "No sandboxed conversation here to interrupt"))
+       (t
         (condition-case err
             (emacs-os-commander--request
              "POST" "/api/v1/interrupt" target
@@ -4592,7 +4642,7 @@ it acts on the commander's buffer."
           (error
            (emacs-os-commander--interrupted
             buffer (cons (concat "  " (error-message-string err)) t)
-            request generation t)))))))
+            request generation t))))))))
 
 ;;;; The buffer
 
