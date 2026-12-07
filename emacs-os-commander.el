@@ -1368,9 +1368,13 @@ TARGET is the alist the request named, or nil for the one named now."
 INSTRUCTIONS, a string or nil, says what the summary must keep; it is
 sent as the request's `instructions' unless it is nil or empty.  REPORT
 is called in the commander buffer with a line and non-nil when it
-failed."
+failed.  A sandboxed conversation's compaction takes no instructions
+(Workbench answers 400 `bad_instructions'): refused here first."
   (let ((buffer (current-buffer))
         (target (emacs-os-commander--target)))
+    (if (and emacs-os-commander--sandbox
+             instructions (not (string-empty-p instructions)))
+        (funcall report "A sandboxed conversation compacts without instructions: /compact alone" t)
     (condition-case err
         (emacs-os-commander--request
          "POST" "/api/v1/compact"
@@ -1384,7 +1388,7 @@ failed."
                         (emacs-os-commander--compact-text status json target)
                         (not (eql status 200))))))
          (emacs-os-commander--target-as-user-p target))
-      (error (funcall report (error-message-string err) t)))))
+      (error (funcall report (error-message-string err) t))))))
 
 ;;;###autoload
 (defun emacs-os-commander-compact (&optional instructions)
