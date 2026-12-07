@@ -3483,6 +3483,26 @@ there is open to an agent that has the network."
 A sandboxed conversation has no permission prompts, no mode and no
 orchestrator to start, and its text is never saved or copied.")
 
+(defvar emacs-os-commander--profile-descriptions nil
+  "Alist (PROFILE . SENTENCE): what Workbench last said each profile is.
+Plain words written by whoever wrote the profile file; absent when
+Workbench gives none.")
+
+(defun emacs-os-commander--remember-profiles (profiles)
+  "Keep the descriptions of PROFILES, Workbench's list of {profile, ...}."
+  (setq emacs-os-commander--profile-descriptions
+        (delq nil
+              (mapcar (lambda (entry)
+                        (let ((text (alist-get 'description entry)))
+                          (and (stringp text) (not (string-empty-p text))
+                               (cons (alist-get 'profile entry)
+                                     (emacs-os-commander--visible-chars text)))))
+                      profiles))))
+
+(defun emacs-os-commander--profile-description (profile)
+  "Return the description of PROFILE as Workbench last gave it, or nil."
+  (cdr (assoc profile emacs-os-commander--profile-descriptions)))
+
 (defun emacs-os-commander--sandbox-buffer-name (profile)
   "Return the name of the buffer of the sandbox PROFILE."
   (format "*emacs-os commander: %s*" profile))
@@ -3638,7 +3658,10 @@ PROFILES is Workbench's list of {profile, ok, why}.  Signal a
                                                             candidate))
                                                    profiles)))
                                        (if (alist-get 'ok entry)
-                                           "  ready"
+                                           (concat "  ready"
+                                                   (let ((d (emacs-os-commander--profile-description
+                                                             candidate)))
+                                                     (and d (concat " · " d))))
                                          (format "  cannot run: %s"
                                                  (alist-get 'why entry)))))))
                            (complete-with-action action names string pred)))
@@ -3664,6 +3687,7 @@ Signal a `user-error' when it cannot start."
          (profiles (if (assq 'profiles options)
                        (alist-get 'profiles options)
                      (user-error "This Workbench cannot run sandboxed conversations yet")))
+         (_ (emacs-os-commander--remember-profiles profiles))
          (choice (emacs-os-commander--sandbox-choose arg profiles))
          (profile (car choice))
          (text (string-trim
@@ -3700,6 +3724,39 @@ Signal a `user-error' when it cannot start."
            (emacs-os-commander--finish buffer generation)))))
     (save-current-buffer (pop-to-buffer buffer))
     (format "Starting sandbox %s, in its own buffer" profile)))
+
+(defun emacs-os-commander--who-text ()
+  "Return a few plain lines on which door this buffer is, and what it reaches."
+  (if emacs-os-commander--sandbox
+      (let ((d (emacs-os-commander--profile-description
+                emacs-os-commander--sandbox)))
+        (format "You are in sandbox %s%s.  It is an agent in a sandboxed Emacs, apart from your own; its replies are untrusted text.  /resume current goes back to the orchestrator."
+                emacs-os-commander--sandbox
+                (if d (concat ": " (string-remove-suffix "." d)) "")))
+    (let ((open (delq nil
+                      (mapcar (lambda (buffer)
+                                (buffer-local-value 'emacs-os-commander--sandbox
+                                                    buffer))
+                              (buffer-list)))))
+      (format "You are talking to the orchestrator%s: full power, with your own unlocked Emacs, for local work.  %s"
+              (if emacs-os-commander--thread
+                  (format " (conversation %s)" (emacs-os-commander--thread-label))
+                "")
+              (if open
+                  (format "Sandboxes open: %s.  /sandbox PROFILE opens or starts one."
+                          (string-join (sort open #'string<) ", "))
+                "For risky work (mail, the web) /sandbox PROFILE starts a sandboxed agent.")))))
+
+(defun emacs-os-commander--cmd-who (&optional _arg)
+  "Say which door this buffer is: the orchestrator, or a sandbox."
+  (emacs-os-commander--note (concat "  " (emacs-os-commander--who-text))))
+
+;;;###autoload
+(defun emacs-os-commander-who ()
+  "Say in the echo area which door the current commander buffer is."
+  (interactive)
+  (with-current-buffer (emacs-os-commander--this-buffer)
+    (message "%s" (emacs-os-commander--who-text))))
 
 ;;;###autoload
 (defun emacs-os-commander-sandbox (&optional arg)
@@ -4173,6 +4230,8 @@ The buffer is not visiting a file; \\[write-file] saves it."
     ("/resume" emacs-os-commander--cmd-resume
      "switch to another of this directory's conversations; alone, pick one; current goes back (needs a delegate token)"
      "[ID]")
+    ("/who" emacs-os-commander--cmd-who
+     "say which door this is: the orchestrator (your own Emacs) or a sandbox, and what it reaches")
     ("/sandbox" emacs-os-commander--cmd-sandbox
      "start a conversation with a sandboxed agent (a profile such as mail or browse), in a buffer of its own; alone, pick a profile (needs a delegate token)"
      "[PROFILE [TEXT]]")

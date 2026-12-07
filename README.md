@@ -116,6 +116,7 @@ Type a request and press RET. Lines starting with `/` are the commander's own (`
 | `/compact TEXT` | Compact the orchestrator's context; `TEXT`, if given, says what the summary must keep |
 | `/new TEXT` | Start a new conversation in this directory with `TEXT` as its first message; `/new` alone asks for it. Delegate token |
 | `/resume ID` | Switch to another of this directory's conversations; `/resume` alone picks one, `/resume current` goes back. A sandboxed one opens in its own buffer. Delegate token |
+| `/who` | Say which door this buffer is: the orchestrator (full power, your own unlocked Emacs, local work) or a sandbox (what it is, its replies are untrusted), and which sandboxes are open |
 | `/sandbox PROFILE TEXT` | Start a conversation with a sandboxed agent (a profile such as `mail` or `browse`) in a buffer of its own; `TEXT` is its first message. `/sandbox` alone picks a profile and asks. See *Sandboxed conversations*. Delegate token |
 | `/answer` | Answer the orchestrator's question or permission prompt. Delegate token |
 | `/away` | Tell Workbench you are away from the computer: its questions and notices go to your phone. Delegate token |
@@ -144,7 +145,7 @@ From any buffer, with `M-x`:
 | `emacs-os-commander-set-model`, `-set-effort`, `-set-mode` | `/model`, `/effort`, `/mode` |
 | `emacs-os-commander-usage`, `-compact` | `/usage`, `/compact` (with `C-u`, asks what to keep) |
 | `emacs-os-commander-resume`, `-away`, `-back` | `/resume`, `/away`, `/back` |
-| `emacs-os-commander-sandbox` | `/sandbox` |
+| `emacs-os-commander-sandbox`, `-who` | `/sandbox`, `/who` |
 | `emacs-os-commander-verify` | Check the setup for sandboxed conversations: one line per check, `ok:` or `missing:` with the fix; returns non-nil when all pass |
 | `emacs-os-commander-save-transcript`, `-transcript-buffer` | `/save`, or the transcript as Org in a buffer |
 | `emacs-os-commander-show-unseen` | Show the commander and clear the unseen count (also a click on it in the mode line) |
@@ -187,6 +188,8 @@ To ask about something in Emacs, send it with the request from any buffer: `M-x 
 While the commander is hidden (say with `emacs-os-commander-toggle` on F12), replies keep coming. Each reply, error, prompt or question the orchestrator waits on you with counts as unseen, and every buffer's mode line shows the count, `◆ 2` (red when an error is among them). Click it, or `M-x emacs-os-commander-show-unseen`, to show the commander; it clears as soon as the commander shows in a window. With `emacs-os-commander-notify` set to `desktop` or `both`, a desktop notification (over D-Bus) says the same, and clicking it shows the commander.
 
 ### Sandboxed conversations
+
+Two doors, and the buffer always says which. The orchestrator is the commander's own buffer: full power, with your own unlocked Emacs, for local work. A sandbox is for risky work (your mail, the web): an agent of limited reach, in a sandboxed Emacs apart from yours. `/who` says which door you are in. `/sandbox` alone lists the profiles you can open, each with the one sentence its profile file gives about what it can reach.
 
 `/sandbox mail ...` or `/sandbox browse ...` talks to an agent that Workbench runs in a sandbox with one sandboxed Emacs as its only tool (`mail` holds your mail and has no network; `browse` has the network and holds nothing of yours). Needs a Workbench with profiles (`GET /api/v1/thread/new` lists `profiles`; an older one answers that it cannot yet) and the delegate token: only you start one, and the commander refuses while emacs-os-mcp drives Emacs.
 
