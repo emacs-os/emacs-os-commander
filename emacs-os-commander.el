@@ -538,12 +538,15 @@ characters and invisible marks in STRING show as text."
     (concat out (substring line start))))
 
 (defun emacs-os-commander--render (text)
-  "Return reply TEXT laid out for the buffer: marked, indented, styled."
+  "Return reply TEXT laid out for the buffer: marked, indented, styled.
+In a sandbox buffer it is marked and indented but not styled: the
+agent's words are plain text, never shown in the commander's faces."
   (let ((lines (split-string (string-trim-right text) "\n"))
         (first t)
         (out nil))
     (dolist (line lines)
       (let ((body (cond
+                   (emacs-os-commander--sandbox line)
                    ((string-match "\\`\\([ \t]*\\)[-*] \\(.*\\)" line)
                     (concat (match-string 1 line) "• "
                             (emacs-os-commander--fontify-inline
@@ -2831,8 +2834,12 @@ by its empty line."
 (defun emacs-os-commander--activity-event (json)
   "Record JSON, an activity, while a reply is pending.
 An activity of another conversation is ignored; state idle means the
-turn ended."
+turn ended.  A sandbox buffer records none: an activity's line and
+what it works on are the sandboxed agent's words, and the header line
+is read out by emacs-os-mcp's `state', which the private mark does
+not cover."
   (when (and (> emacs-os-commander--pending 0)
+             (not emacs-os-commander--sandbox)
              (emacs-os-commander--activity-ours-p (alist-get 'thread json)))
     (setq emacs-os-commander--activity
           (unless (emacs-os-commander--activity-ended-p json) json))
@@ -2848,8 +2855,10 @@ turn ended."
 Only while a reply is pending: a change comes on the stream, but a
 turn already running when the send landed, or when the stream
 reconnected, sends none until its next step.  Any answer but 200, an
-older Workbench's 404 or 403 included, changes nothing."
-  (when (> emacs-os-commander--pending 0)
+older Workbench's 404 or 403 included, changes nothing.  Never in a
+sandbox buffer: see `emacs-os-commander--activity-event'."
+  (when (and (> emacs-os-commander--pending 0)
+             (not emacs-os-commander--sandbox))
     (pcase-let ((`(,target ,as-user)
                  (or emacs-os-commander--pending-target
                      (list (emacs-os-commander--target)
@@ -2866,10 +2875,11 @@ older Workbench's 404 or 403 included, changes nothing."
              as-user)))))))
 
 (defun emacs-os-commander--activity-note-answer (json)
-  "Record the conversation and its state from JSON, a send's or a wait's."
+  "Record the conversation and its state from JSON, a send's or a wait's.
+A sandbox buffer keeps no state: its tasks' names are not shown."
   (when (> emacs-os-commander--pending 0)
     (let ((state (alist-get 'thread_state json)))
-      (when (consp state)
+      (when (and (consp state) (not emacs-os-commander--sandbox))
         (setq emacs-os-commander--thread-state state))
       (when-let* ((thread (or (alist-get 'thread json)
                               (alist-get 'thread state))))
@@ -2947,13 +2957,15 @@ a waiting one is a dialog, \"waiting on you: ...\"."
           (text))))
 
 (defun emacs-os-commander--activity-line ()
-  "Return (LINE . SINCE): what the orchestrator is doing, or nil."
+  "Return (LINE . SINCE): what the orchestrator is doing, or nil.
+Always nil in a sandbox buffer, whose header says only \"thinking\"."
   (let ((waiting (and (emacs-os-commander--listener-here-p)
                       (alist-get 'waiting emacs-os-commander--listener)))
         (event emacs-os-commander--activity)
         (state emacs-os-commander--thread-state)
         line)
     (cond
+     (emacs-os-commander--sandbox nil)
      ((and (consp waiting)
            (setq line (emacs-os-commander--waiting-text waiting)))
       (cons line (alist-get 'since waiting)))
