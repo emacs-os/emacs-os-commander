@@ -3770,16 +3770,15 @@ has a buffer of its own, `*emacs-os commander: PROFILE*'."
     (emacs-os-commander--cmd-sandbox arg)))
 
 ;;;###autoload
-(defun emacs-os-commander-verify ()
-  "Check the commander's setup for sandboxed conversations, and say so.
-Print one line per check; return non-nil only when all pass.  A line
-that fails says what is missing."
-  (interactive)
-  (let ((lines nil) (ok t))
+(defun emacs-os-commander-verify-lines ()
+  "Check the commander's setup for sandboxed conversations; return the lines.
+Each is \"ok: ...\" or \"missing: ...\" with what to do.  It prints
+nothing and asks Workbench with a 5 second limit per request."
+  (let ((lines nil))
     (cl-flet ((check (pass good bad)
                 (push (format "%s %s" (if pass "ok:" "missing:") (if pass good bad))
                       lines)
-                (unless pass (setq ok nil))))
+                nil))
       (check (emacs-os-commander--find-token emacs-os-commander-token-login)
              "the agent token has an auth-source entry"
              (format "no auth-source entry for %s: wb server token add %s"
@@ -3808,7 +3807,18 @@ that fails says what is missing."
       (check (emacs-os-commander--sandbox-honoured-p)
              "this Emacs's emacs-os-mcp honours the private mark"
              "emacs-os-mcp does not honour the private mark: update it, or the sandbox buffers can be read out to the orchestrator"))
-    (setq lines (nreverse lines))
+    (nreverse lines)))
+
+;;;###autoload
+(defun emacs-os-commander-verify ()
+  "Check the commander's setup for sandboxed conversations, and say so.
+Print one line per check; return non-nil only when all pass.  A line
+that fails says what is missing.  From Lisp, use
+`emacs-os-commander-verify-lines' for the lines."
+  (interactive)
+  (let* ((lines (emacs-os-commander-verify-lines))
+         (ok (not (seq-some (lambda (line) (string-prefix-p "missing:" line))
+                            lines))))
     (when (called-interactively-p 'interactive)
       (message "%s" (string-join lines "\n")))
     ok))
