@@ -2110,10 +2110,12 @@ Call in the commander buffer."
   (let ((entry 'emacs-os-commander--unseen-mode-line)
         (old global-mode-string))
     (unless (and (consp old) (memq entry old))
-      ;; A list that starts with a symbol would read as a conditional:
-      ;; keep any other value whole, as an element of a new list.
+      ;; A list whose car is a string or a list is a plain list of
+      ;; constructs: append to it.  One whose car is a symbol (a
+      ;; conditional, :eval, :propertize) or a number is one construct;
+      ;; keep that, or a non-list, whole as an element of a new list.
       (setq global-mode-string
-            (if (and (consp old) (stringp (car old)))
+            (if (and (consp old) (or (stringp (car old)) (consp (car old))))
                 (append old (list entry))
               (delq nil (list "" old entry)))))))
 
