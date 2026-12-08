@@ -677,7 +677,7 @@ It is never shortened or left out, whatever the window's width."
   (if emacs-os-commander--sandbox
       (propertize (format " sandbox: %s " emacs-os-commander--sandbox)
                   'face 'emacs-os-commander-sandbox
-                  'help-echo "A sandboxed agent in a sandboxed Emacs; its replies are untrusted text")
+                  'help-echo "A sandboxed agent in a sandboxed Emacs, apart from your own")
     ""))
 
 (defun emacs-os-commander--header-segment (name form)
