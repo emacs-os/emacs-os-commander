@@ -304,6 +304,10 @@ signal a `user-error' that says how to make one."
                    emacs-os-commander-user-token-login
                  emacs-os-commander-token-login)))
     (or (emacs-os-commander--find-token login)
+        ;; auth-source keeps a file's entries for a while: a line just
+        ;; added to ~/.authinfo is found only once that copy is dropped.
+        (progn (auth-source-forget-all-cached)
+               (emacs-os-commander--find-token login))
         (if as-user
             (user-error "This needs a delegate token: wb server token add %s --as-user, then a line \"machine %s port %s login %s password TOKEN\" in ~/.authinfo"
                         login (url-host url) (url-port url) login)
