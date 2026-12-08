@@ -3497,12 +3497,6 @@ lines to the one picked go with the delegate token, as yours."
 ;; `profile' field Workbench reports for the conversation, never from
 ;; what was typed.
 
-(defcustom emacs-os-commander-closed-profiles '("mail")
-  "Sandbox profiles whose agent has no network, so nothing leaks to the web.
-Every other profile is warned about when you switch to it: what you type
-there is open to an agent that has the network."
-  :type '(repeat string))
-
 (defconst emacs-os-commander--sandbox-refused
   '(emacs-os-commander--cmd-new emacs-os-commander--cmd-mode
     emacs-os-commander--cmd-answer emacs-os-commander--cmd-away
@@ -3572,7 +3566,7 @@ Workbench gives none.")
    (propertize (format "   sandbox: %s\n" profile)
                'font-lock-face 'emacs-os-commander-sandbox)
    (propertize
-    "   A sandboxed agent in a sandboxed Emacs.  Its replies are untrusted text.\n\n"
+    "   A sandboxed agent in a sandboxed Emacs, apart from your own.\n\n"
     'font-lock-face 'emacs-os-commander-dim)))
 
 (defun emacs-os-commander--sandbox-setup (buffer profile)
@@ -3613,14 +3607,8 @@ Workbench gives none.")
 
 (defun emacs-os-commander--sandbox-announce (profile)
   "Print the lines that say what the sandbox PROFILE's buffer is."
-  (emacs-os-commander--note
-   (format "  Now in sandbox %s.  Replies here are untrusted text: a poisoned agent writes them."
-           profile)
-   'emacs-os-commander-sandbox)
-  (unless (member profile emacs-os-commander-closed-profiles)
-    (emacs-os-commander--note
-     "  Its agent has the network: what you type or paste here is open to it."
-     'emacs-os-commander-sandbox))
+  (emacs-os-commander--note (format "  Now in sandbox %s." profile)
+                            'emacs-os-commander-sandbox)
   (unless (emacs-os-commander--sandbox-honoured-p)
     (emacs-os-commander--note
      "  This Emacs does not honour the private mark: an agent that reads Emacs through emacs-os-mcp can read this buffer."
