@@ -574,16 +574,38 @@ agent's words are plain text, never shown in the commander's faces."
         (mapconcat (lambda (part) (format "%s" part)) parts " · ")
       "orchestrator")))
 
+(declare-function outbox-review "outbox-review" ())
+(declare-function outbox-review-count "outbox-review" ())
+
+(defun emacs-os-commander--drafts-line ()
+  "Return a line with a button for the drafts waiting for review, or \"\".
+Only in a sandbox buffer, and only when ~/.emacs.d's review screen
+is loaded.  The count comes from the outbox itself, through
+`outbox-review-count', never from the agent's words."
+  (let ((count (and emacs-os-commander--sandbox
+                    (fboundp 'outbox-review-count)
+                    (ignore-errors (outbox-review-count)))))
+    (if (and (integerp count) (> count 0))
+        (concat "  "
+                (buttonize (format "%d draft%s waiting: review"
+                                   count (if (= count 1) "" "s"))
+                           (lambda (_) (outbox-review))
+                           nil "Open the review screen in your own Emacs")
+                "\n")
+      "")))
+
 (defun emacs-os-commander--print-reply (reply started)
   "Print REPLY, a row from the chat API, for a request sent at STARTED."
   (let ((text (or (alist-get 'text reply) "")))
     (emacs-os-commander--emit
      (concat (emacs-os-commander--render text)
-             (propertize (format "  %s · %.0fs\n\n"
+             (propertize (format "  %s · %.0fs\n"
                                  (emacs-os-commander--driver-label
                                   (alist-get 'driver reply))
                                  (float-time (time-since started)))
-                         'font-lock-face 'emacs-os-commander-dim)))
+                         'font-lock-face 'emacs-os-commander-dim)
+             (emacs-os-commander--drafts-line)
+             "\n"))
     (emacs-os-commander--notify-unseen text)))
 
 ;;;; Header line
