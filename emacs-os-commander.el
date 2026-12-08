@@ -206,6 +206,23 @@ Non-nil only in a sandbox buffer (`emacs-os-commander--sandbox-buffer'),
 never in the commander's own buffer: text of a sandboxed agent is
 untrusted and must stay in buffers made for it.")
 
+(defun emacs-os-commander--quiet-copy (orig &rest args)
+  "Call ORIG with ARGS, `indicate-copied-region', but quietly in a sandbox.
+A copy whose mark is out of sight echoes a sample of the copied text;
+in a sandbox buffer that sample is the agent's words, and the echo
+area is read by whoever reads Emacs.  There it says only \"Copied\"."
+  (if (and emacs-os-commander--sandbox
+           (not (pos-visible-in-window-p (mark t) (selected-window))))
+      (message "Copied")
+    (apply orig args)))
+
+(advice-add 'indicate-copied-region :around #'emacs-os-commander--quiet-copy)
+
+(defun emacs-os-commander-unload-function ()
+  "Remove the advice the package puts on `indicate-copied-region'."
+  (advice-remove 'indicate-copied-region #'emacs-os-commander--quiet-copy)
+  nil)
+
 (defvar emacs-os-commander--unseen-buffer nil
   "The sandbox buffer whose reply last counted as unseen, or nil.")
 
